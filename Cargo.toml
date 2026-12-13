@@ -1,6 +1,6 @@
 [package]
 name = "rustez"
-version = "0.1.0"
+version = "0.0.1-beta"
 edition = "2024"
 description = "RustEZ - a small, easy game engine with an Unreal-style editor"
 license = "MIT"
@@ -17,13 +17,22 @@ rfd = { version = "0.15", default-features = false }
 rhai = { version = "1", features = ["f32_float"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "vorbis", "wav", "flac"] }
 ron = "0.12.3"
+semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
 three-d = { version = "0.19", features = ["egui-gui"] }
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
 winit = { version = "0.28", default-features = false }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [[bin]]
 name = "rustez"
 path = "src/main.rs"
+
+[[bin]]
+name = "RustEZ-Updater"
+path = "src/bin/updater.rs"
 
 # Keep debug builds fast enough to play in.
 [profile.dev]

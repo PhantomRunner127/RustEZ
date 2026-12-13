@@ -135,6 +135,15 @@ impl Editor {
                     self.show_script_help = true;
                     ui.close();
                 }
+                ui.separator();
+                if ui.button("Check for Updates").clicked() {
+                    self.updates.check();
+                    ui.close();
+                }
+                if ui.button("About RustEZ").clicked() {
+                    self.updates.about = true;
+                    ui.close();
+                }
             });
 
             ui.separator();

@@ -16,7 +16,7 @@ struct Topic {
 
 const RHAI_BOOK: &str = "https://rhai.rs/book/";
 
-fn open_url(url: &str) {
+pub(super) fn open_url(url: &str) {
     #[cfg(windows)]
     let opener = "explorer";
     #[cfg(target_os = "macos")]

@@ -10,6 +10,7 @@ pub(crate) mod toast;
 mod new_script;
 mod panels;
 mod script_help;
+mod updates;
 mod viewport;
 
 use std::path::Path;
@@ -92,6 +93,7 @@ pub struct Editor {
     confirm_delete: Option<String>,
     styled: bool,
     pub exit: bool,
+    updates: updates::Updates,
     pub reload_textures: bool,
     pub files_hovering: bool,
     pub tab_pressed: bool,
@@ -147,6 +149,7 @@ impl Editor {
             confirm_delete: None,
             styled: false,
             exit: false,
+            updates: Default::default(),
             reload_textures: false,
             files_hovering: false,
             tab_pressed: false,
@@ -914,6 +917,7 @@ impl Editor {
         self.export_window(ctx);
         self.naming_windows(ctx);
         self.new_level_ui(ctx);
+        self.updates_ui(ctx);
         self.toasts.ui(ctx, self.view_rect);
         self.script_editor_window(ctx);
         let mut open = self.show_help;
