@@ -149,14 +149,14 @@ impl Editor {
             ui.separator();
             ui.add_enabled_ui(!self.playing(), |ui| {
                 for (mode, label, key) in
-                    [(GizmoMode::Move, "✥ Move", "W"), (GizmoMode::Rotate, "⟲ Rotate", "E"), (GizmoMode::Scale, "⤢ Scale", "R")]
+                    [(GizmoMode::Move, "Move", "W"), (GizmoMode::Rotate, "Rotate", "E"), (GizmoMode::Scale, "Scale", "R")]
                 {
                     if ui.selectable_label(self.gizmo == mode, label).on_hover_text(format!("Shortcut: {key}")).clicked() {
                         self.gizmo = mode;
                     }
                 }
                 if ui
-                    .selectable_label(self.gizmo == GizmoMode::Pivot, "⊕ Pivot")
+                    .selectable_label(self.gizmo == GizmoMode::Pivot, "Pivot")
                     .on_hover_text("Move the pivot (the point the actor rotates and scales around). The actor stays put.\nShortcut: T")
                     .clicked()
                 {

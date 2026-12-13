@@ -94,6 +94,7 @@ pub struct Editor {
     styled: bool,
     pub exit: bool,
     updates: updates::Updates,
+    pub presence: Option<crate::presence::Presence>,
     pub reload_textures: bool,
     pub files_hovering: bool,
     pub tab_pressed: bool,
@@ -150,6 +151,7 @@ impl Editor {
             styled: false,
             exit: false,
             updates: Default::default(),
+            presence: None,
             reload_textures: false,
             files_hovering: false,
             tab_pressed: false,
@@ -786,6 +788,12 @@ impl Editor {
         let ctx = ui.ctx().clone();
         self.setup_style(&ctx);
         self.shortcuts(&ctx);
+        if self.presence.is_some() {
+            let status = self.presence_status();
+            if let Some(p) = self.presence.as_mut() {
+                p.set(status);
+            }
+        }
         if self.files_hovering {
             egui::Area::new(egui::Id::new("rustez_file_drop"))
                 .order(egui::Order::Foreground)
@@ -1197,4 +1205,26 @@ fn same_level(a: &str, b: &str) -> bool {
         p.canonicalize().unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().replace('\\', "/").to_lowercase()
     };
     norm(a) == norm(b)
+}
+
+impl Editor {
+    fn presence_status(&self) -> crate::presence::Status {
+        let name = self.world.name.trim();
+        let level = if !self.named || name.is_empty() { "an untitled level".to_string() } else { name.to_string() };
+        let status = |details: String, state: String| crate::presence::Status { details, state };
+        if self.playing() {
+            return status(format!("Playtesting {level}"), "Pressed Play in the editor".into());
+        }
+        if let Some(me) = &self.modeling {
+            let actor = self.world.get(me.actor).map(|a| a.name.clone()).unwrap_or_else(|| "a mesh".into());
+            return status(format!("Modeling {actor}"), format!("In {level}"));
+        }
+        if self.script_editor.open {
+            if let Some(file) = self.script_editor.file.as_ref().and_then(|f| f.file_stem()) {
+                return status(format!("Scripting {}", file.to_string_lossy()), format!("In {level}"));
+            }
+        }
+        let n = self.world.actors.len();
+        status(format!("Editing {level}"), format!("{n} actor{}", if n == 1 { "" } else { "s" }))
+    }
 }

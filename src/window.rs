@@ -45,6 +45,9 @@ impl AppWindow {
             .with_maximized(o.maximized)
             .with_visible(false)
             .with_window_icon(icon(32));
+        if !o.resizable {
+            builder = builder.with_enabled_buttons(winit::window::WindowButtons::CLOSE | winit::window::WindowButtons::MINIMIZE);
+        }
         if o.fullscreen {
             builder = builder.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
@@ -67,6 +70,9 @@ impl AppWindow {
             let _ = gl.swap_buffers();
         };
         black(&gl, window.inner_size());
+        if !o.maximized && !o.fullscreen {
+            center(&window);
+        }
         window.set_visible(true);
         window.focus_window();
         if o.maximized && !o.fullscreen {
@@ -204,5 +210,26 @@ pub(crate) fn hide_own_console() {
                 FreeConsole();
             }
         }
+    }
+}
+
+pub(crate) fn center(window: &winit::window::Window) {
+    let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) else { return };
+    let (m, at, size) = (monitor.size(), monitor.position(), window.outer_size());
+    let x = at.x + (m.width as i32 - size.width as i32) / 2;
+    let y = at.y + (m.height as i32 - size.height as i32) / 2;
+    window.set_outer_position(PhysicalPosition::new(x, y.max(at.y)));
+}
+
+pub(crate) fn fit_height(window: &winit::window::Window, height: f64) {
+    let scale = window.scale_factor();
+    let old = window.inner_size();
+    let new_h = (height * scale).round() as u32;
+    if new_h.abs_diff(old.height) <= 1 {
+        return;
+    }
+    window.set_inner_size(winit::dpi::PhysicalSize::new(old.width, new_h));
+    if let Ok(pos) = window.outer_position() {
+        window.set_outer_position(PhysicalPosition::new(pos.x, pos.y + (old.height as i32 - new_h as i32) / 2));
     }
 }

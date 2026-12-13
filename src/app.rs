@@ -138,7 +138,9 @@ impl RustEZ {
             .replace('\\', "/");
         let title = format!("{} — RustEZ Editor", self.title);
         crate::update::clean_old_updaters();
+        let presence = crate::presence::Presence::start();
         let mut editor = Editor::new(world, path, Rc::new(self.registry), self.input);
+        editor.presence = Some(presence);
 
         let window = AppWindow::open(&title);
         let context = window.context();

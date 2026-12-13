@@ -24,6 +24,7 @@ pub mod render;
 pub mod script;
 pub mod texture;
 pub mod audio;
+pub mod presence;
 pub mod update;
 pub mod updater;
 pub mod ui_actor;

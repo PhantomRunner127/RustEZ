@@ -291,7 +291,7 @@ mod tests {
         assert!(v("0.0.1-beta") > v("0.0.0-beta"));
         assert!(v("0.0.1") > v("0.0.1-beta"));
         assert!(v("0.0.1-beta.2") > v("0.0.1-beta"));
-        assert_eq!(current(), v("0.0.1-beta"));
+        assert_eq!(current(), v(env!("CARGO_PKG_VERSION")));
     }
 
     #[test]

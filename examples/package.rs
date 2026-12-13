@@ -47,7 +47,6 @@ fn main() {
     let sounds = copy_dir(&project.join("Sounds"), &out.join("Sounds"));
     std::fs::create_dir_all(out.join("Levels")).unwrap();
     let levels = if with_levels { copy_dir(&project.join("Levels"), &out.join("Levels")) } else { 0 };
-    std::fs::write(out.join("README.txt"), README).unwrap();
 
     println!();
     println!("Done: {}", out.display());
@@ -81,38 +80,6 @@ fn copy_dir(from: &Path, to: &Path) -> usize {
     }
     n
 }
-
-const README: &str = "\
-RustEZ
-======
-
-Double-click RustEZ.exe to open the editor. Press F1 in the editor for controls.
-
-Your stuff is saved in %APPDATA%\\RustEZ (paste that into Explorer's
-address bar), not next to RustEZ.exe, so deleting or updating RustEZ never
-loses it. The first time, RustEZ copies the levels, scripts, textures and models from
-the folders next to it into there. Built-in textures stay next to RustEZ.exe.
-
-  Exports/    Games you export (File > Export Game).
-
-  Levels/     Levels you save (.ron). File > Open lists them.
-  Textures/   Your textures. Either a single PNG/JPG image, or a folder
-              with the maps of one material, named by what they are:
-                rock_Color.png  rock_Normal.png  rock_Roughness.png
-                rock_Metalness.png  rock_AO.png
-              Downloads from ambientCG or Poly Haven work as they are.
-  Models/     Meshes saved from Modeling mode (Details > Save as Model).
-  Scripts/    Scripts (.rhai) for your actors. Make one with Details >
-              + Script > New Script, edit it in File > Script Editor, press
-              Play. Nothing to install or compile. F2 lists what they can do.
-
-Easiest way to add things: drag files or folders from Explorer onto the
-editor window. They're copied into the right folder for you. Or open
-the Content Browser tab and click Open Folder.
-
-To share a level with someone, send them the .ron file from Levels/
-along with any textures it uses.
-";
 
 fn zip_dir(dir: &Path, zip_path: &Path) -> usize {
     let file = std::fs::File::create(zip_path).expect("create the release zip");

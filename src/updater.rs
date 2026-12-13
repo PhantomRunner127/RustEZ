@@ -96,8 +96,8 @@ pub fn main() {
     }
     let window = AppWindow::open_with(WindowOptions {
         title: "RustEZ Updater".into(),
-        size: (520, 230),
-        min_size: (420, 200),
+        size: (520, 150),
+        min_size: (420, 100),
         fullscreen: false,
         maximized: false,
         resizable: false,
@@ -107,6 +107,7 @@ pub fn main() {
     let context = window.context();
     let mut gui = td::GUI::new(&context);
     let mut done_at: Option<f64> = None;
+    let mut content_height = 0.0f32;
     window.run(move |frame| {
         let mut fi = frame.input;
         let mut exit = false;
@@ -115,12 +116,13 @@ pub fn main() {
             let ctx = ui.ctx().clone();
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             egui::CentralPanel::default().show_inside(ui, |ui| {
+                let r = ui.scope(|ui| {
                 ui.add_space(6.0);
                 let Some(job) = &job else {
                     ui.heading("RustEZ Updater");
                     ui.add_space(6.0);
                     ui.label("This installs new versions of RustEZ.");
-                    ui.label("To update, open RustEZ and use Help → Check for Updates.");
+                    ui.label("To update, open RustEZ and use Help > Check for Updates.");
                     ui.add_space(12.0);
                     if ui.button("Close").clicked() {
                         exit = true;
@@ -165,8 +167,13 @@ pub fn main() {
                         exit = true;
                     }
                 }
+                }).response.rect;
+                content_height = r.bottom() + 14.0;
             });
         });
+        if content_height > 0.0 {
+            crate::window::fit_height(frame.window, content_height as f64);
+        }
         let screen = fi.screen();
         screen.clear(td::ClearState::color_and_depth(0.08, 0.08, 0.09, 1.0, 1.0));
         screen.write(|| gui.render()).expect("GUI render failed");
