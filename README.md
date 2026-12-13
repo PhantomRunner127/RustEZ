@@ -1,0 +1,31 @@
+# RustEZ (Rust-eez, like in Cars)
+
+RustEZ is a game engine I'm making that works like Unreal, except you don't need a 100 GB download and a whole semester to figure it out. You can learn it in an afternoon.
+
+You place stuff in your level, give it gameplay with **Behaviors** (no coding at all) or quick **scripts** if you want more control, then hit **▶ Play** and you're instantly in your game. No waiting for builds. When you're done you can export it as a real Windows game and send it to your friends.
+
+It's also got a built-in 3D modeler (press TAB when selecting an object).
+
+Why Rust? Simple, it's optimized. It also runs well on most machines.
+
+## How to get it
+
+1. Go to the **[Releases](../../releases)** page.
+2. Download the `.zip` from the newest release.
+3. Unzip it wherever you want (Desktop works).
+4. Open the folder and double-click **RustEZ.exe**.
+
+That's it. Easy Peasy.
+> **Windows says "Windows protected your PC"?** That's just because I haven't paid to sign the app. Hit **More info** → **Run anyway** and you're good.<br>Although, I've never encountered this.
+
+## First time?
+
+* **F5** to play your level, **Esc** to stop
+* **F1** shows all the controls
+* **F2** shows how scripting works (with examples you can copy)
+
+All your stuff (levels, textures, models, scripts, sounds) gets saved in `%APPDATA%\RustEZ`, so updating never wipes your work. To update, just grab the new release and use it instead of the old folder.
+
+## [ ! DISCLAIMER ! ]
+1. AI was used as an assisting tool for stuff like documentation and bugfixes. But to be clear this was made to stop vibe coding of games and promote real human creativity.
+2. This is VERY beta still so if there's bugs please report them here: **[Issues](../../issues)**

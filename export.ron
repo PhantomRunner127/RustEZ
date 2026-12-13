@@ -1,0 +1,15 @@
+(
+    title: "Test Game",
+    version: "1.0",
+    author: "",
+    start_level: "Levels/cabinet.ron",
+    icon: None,
+    window_width: 1280,
+    window_height: 720,
+    fullscreen: false,
+    resizable: true,
+    vsync: true,
+    mouse_sensitivity: 1.0,
+    show_fps: false,
+    output_dir: "Exports",
+)

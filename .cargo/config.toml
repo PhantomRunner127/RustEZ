@@ -1,0 +1,4 @@
+# Build the Windows program with the C runtime built in, so RustEZ.exe runs on
+# PCs that don't have the Visual C++ Redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

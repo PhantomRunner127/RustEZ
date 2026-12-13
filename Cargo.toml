@@ -1,0 +1,36 @@
+[package]
+name = "rustez"
+version = "0.1.0"
+edition = "2024"
+description = "RustEZ - a small, easy game engine with an Unreal-style editor"
+license = "MIT"
+default-run = "rustez"
+
+[dependencies]
+arboard = { version = "3.7.0", default-features = false }
+egui_glow = { version = "0.34.3", default-features = false }
+glam = { version = "0.30", features = ["serde"] }
+glow = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+miniz_oxide = "0.8"
+rfd = { version = "0.15", default-features = false }
+rhai = { version = "1", features = ["f32_float"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3", "vorbis", "wav", "flac"] }
+ron = "0.12.3"
+serde = { version = "1.0.230", features = ["derive"] }
+three-d = { version = "0.19", features = ["egui-gui"] }
+winit = { version = "0.28", default-features = false }
+
+[[bin]]
+name = "rustez"
+path = "src/main.rs"
+
+# Keep debug builds fast enough to play in.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[build-dependencies]
+embed-resource = "3.0.12"
