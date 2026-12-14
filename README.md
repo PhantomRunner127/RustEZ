@@ -1,3 +1,7 @@
+<img width="1280" height="640" alt="RustEZ Cover Image" src="https://github.com/user-attachments/assets/7d549c6c-2d5a-4bf2-b884-938265e70064" />
+
+
+
 # RustEZ (Rust-eez, like in Cars)
 
 RustEZ is a game engine I'm making that works like Unreal, except you don't need a 100 GB download and a whole semester to figure it out. You can learn it in an afternoon.
