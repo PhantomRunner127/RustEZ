@@ -34,4 +34,5 @@ All your stuff (levels, textures, models, scripts, sounds) gets saved in `%APPDA
 ## Screenshots
 <img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/becf18ef-20dd-43e7-9f89-35fee8509cab" />
 <img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/e8daada8-b265-4b99-aa01-6874ef59e881" />
+<img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/2635b942-5356-464b-b755-2ca4056a2894" />
 
