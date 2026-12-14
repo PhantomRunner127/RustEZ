@@ -90,6 +90,7 @@ impl Game {
             let a = world.get_mut(id).unwrap();
             a.rt.begun = true;
             a.rt.origin = a.transform;
+            crate::anim::begin(a);
             let names = a.scripts.clone();
             let actor_name = a.name.clone();
             let mut list = Vec::new();
@@ -116,6 +117,7 @@ impl Game {
         for a in &mut world.actors {
             a.rt.frame_start = a.transform.position;
             a.rt.age += dt;
+            crate::anim::tick(a, dt);
         }
 
         let ids: Vec<ActorId> = world.actors.iter().map(|a| a.id).collect();

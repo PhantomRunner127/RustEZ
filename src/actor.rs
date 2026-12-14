@@ -215,6 +215,7 @@ pub struct ActorRuntime {
     pub land_dip: f32,
     pub land_speed: f32,
     pub was_grounded: bool,
+    pub anim: crate::anim::AnimState,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -234,6 +235,8 @@ pub struct Actor {
     pub ui: Option<crate::ui_actor::UiComponent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<crate::audio::AudioComponent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub animation: Option<crate::anim::AnimationComponent>,
     pub behaviors: Vec<Behavior>,
     pub scripts: Vec<String>,
     pub vars: BTreeMap<String, f32>,
@@ -256,6 +259,7 @@ impl Default for Actor {
             camera: None,
             ui: None,
             audio: None,
+            animation: None,
             behaviors: Vec::new(),
             scripts: Vec::new(),
             vars: BTreeMap::new(),

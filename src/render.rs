@@ -183,8 +183,10 @@ impl Renderer {
             if playing && (a.hidden_in_game || a.rt.pending_destroy || a.is_template() || Some(a.id) == eyes) {
                 continue;
             }
+            let posed = mesh.model.as_ref().and_then(|m| m.posed());
+            let model_opt = posed.as_ref().or(mesh.model.as_ref());
             let scale = a.transform.scale / mesh.texture_size.max(0.01);
-            let parts: Vec<(MeshKey, Option<String>, Color)> = match &mesh.model {
+            let parts: Vec<(MeshKey, Option<String>, Color)> = match model_opt {
                 None => {
                     let tex = mesh.texture.clone().filter(|t| !t.trim().is_empty());
                     let textured = tex.as_deref().is_some_and(|t| self.texture(t).is_some());
@@ -208,7 +210,7 @@ impl Renderer {
             let current: Vec<MeshKey> = self.objects.get(&a.id).map(|v| v.iter().map(|p| p.0.clone()).collect()).unwrap_or_default();
             if current != keys {
                 let mut old: Vec<Object3d> = self.objects.remove(&a.id).map(|v| v.into_iter().map(|p| p.1).collect()).unwrap_or_default();
-                let cpus: Vec<td::CpuMesh> = match &mesh.model {
+                let cpus: Vec<td::CpuMesh> = match model_opt {
                     None => {
                         let shape = &self.shapes[&mesh.shape];
                         let textured = matches!(keys[0], MeshKey::Shape { uv_scale: Some(_), .. });

@@ -129,6 +129,37 @@ set_color(1, 0, 0);                            // red"#,
         ],
     },
     Topic {
+        title: "Animation & bones",
+        items: &[
+            Text("Give an actor clips in Details > + Component > Animation, then key them in the Animation Editor (Help > Animation Editor). A clip can key Position, Rotation, Scale, Color, Light Intensity and every bone of a Rig (its rotation and its move). Pick an Autoplay clip to start it when the game starts."),
+            Text("Clip names ignore upper/lower case. Each call also takes an actor id first to control another actor: play_animation(door, \"Open\")."),
+            Api("play_animation(\"Walk\")", "Start a clip from its beginning. Switching from another clip blends over the Crossfade time set in Details. Playing the clip that's already playing does nothing."),
+            Api("play_animation(id, \"Walk\", 0.5)", "The same, with your own crossfade in seconds (0 = snap)."),
+            Api("stop_animation()", "Freeze on the current pose."),
+            Api("set_animation_speed(2.0)", "1 is normal, 2 twice as fast, 0 pauses, negative plays backwards."),
+            Api("is_animation_playing(), is_animation_playing(id, \"Jump\")", "Is a clip (or that clip) still playing? Clips without Loop stop at their end."),
+            Api("animation_name(), animation_time()", "The current clip and how many seconds into it."),
+            Api("set_bone_rotation(\"Arm\", vec3(0, 0, 45)), bone_rotation(\"Arm\")", "Pose one bone of a rigged mesh yourself (degrees from its rest pose). A playing clip that keys the same bone overrides it."),
+            Api("set_bone_offset(\"Hips\", vec3(0, -0.2, 0)), set_bone_offset(id, \"Hips\", x, y, z), bone_offset(\"Hips\")", "Move one bone away from its rest place; its children and the mesh around it follow. Measured in its parent bone's space, before the actor's scale."),
+            Code(
+                r#"fn tick(dt) {
+    // walk while moving, idle when still
+    if velocity().length() > 0.5 {
+        play_animation(me(), "Walk", 0.2);
+    } else {
+        play_animation(me(), "Idle", 0.3);
+    }
+}
+
+fn on_overlap(other) {
+    if is_player(other) && !is_animation_playing(me(), "Open") {
+        play_animation(me(), "Open");
+    }
+}"#,
+            ),
+        ],
+    },
+    Topic {
         title: "Physics & movement",
         items: &[
             Text("Actors with Physics (Details > + Component > Physics) fall, bounce and get pushed. Move them with velocity instead of set_position so collisions still work."),

@@ -1,4 +1,5 @@
 
+mod animation;
 mod content;
 mod export_ui;
 mod import;
@@ -100,6 +101,7 @@ pub struct Editor {
     pub tab_pressed: bool,
     pub typing: bool,
     modeling: Option<modeling::ModelEdit>,
+    anim: animation::AnimEditor,
     content_tab: bool,
     thumbs: content::Thumbs,
 }
@@ -157,6 +159,7 @@ impl Editor {
             tab_pressed: false,
             typing: false,
             modeling: None,
+            anim: Default::default(),
             content_tab: true,
             thumbs: Default::default(),
         };
@@ -196,6 +199,7 @@ impl Editor {
         let log = std::mem::take(&mut self.world.log);
         self.world = World::from_level(level);
         self.world.log = log;
+        self.anim.invalidate();
         if let Some(id) = self.selected {
             if self.world.get(id).is_none() {
                 self.selected = None;
@@ -399,6 +403,7 @@ impl Editor {
         }
         self.script_editor.save_if_changed();
         self.modeling = None;
+        self.anim.reset();
         self.world.editor_camera = self.cam.clone();
         self.snapshot = Some(self.world.to_level());
         self.drag = None;
@@ -460,6 +465,7 @@ impl Editor {
     pub fn open(&mut self, path: &str) {
         self.stop();
         self.modeling = None;
+        self.anim.reset();
         match Level::load(path) {
             Ok(level) => {
                 let log = std::mem::take(&mut self.world.log);
@@ -485,9 +491,11 @@ impl Editor {
     pub fn open_demo(&mut self, demo: &crate::demos::Demo) {
         self.stop();
         self.modeling = None;
+        self.anim.reset();
         let log = std::mem::take(&mut self.world.log);
         self.world = demo.world();
         self.world.log = log;
+        self.anim.invalidate();
         self.cam = self.world.editor_camera.clone();
         self.level_path = demo.file.to_string();
         self.named = false;
@@ -524,11 +532,13 @@ impl Editor {
 
     fn create_level(&mut self, opts: &new_level::NewLevel) {
         self.modeling = None;
+        self.anim.reset();
         self.stop();
         self.checkpoint();
         let log = std::mem::take(&mut self.world.log);
         self.world = opts.build();
         self.world.log = log;
+        self.anim.invalidate();
         self.cam = self.world.editor_camera.clone();
         self.selected = None;
         let name = opts.name.trim();
@@ -788,6 +798,7 @@ impl Editor {
         let ctx = ui.ctx().clone();
         self.setup_style(&ctx);
         self.shortcuts(&ctx);
+        self.sync_rest_pose();
         if self.presence.is_some() {
             let status = self.presence_status();
             if let Some(p) = self.presence.as_mut() {
@@ -873,6 +884,7 @@ impl Editor {
             return;
         }
         if tab {
+            self.anim.pose_mode = false;
             if self.modeling.is_some() { self.stop_modeling() } else { self.start_modeling() }
         }
         let dialog = self.new_level_window.is_some() || self.new_script.is_some() || self.confirm_delete.is_some();
@@ -881,6 +893,10 @@ impl Editor {
                 m.faces.clear();
             } else if self.modeling.is_some() {
                 self.stop_modeling();
+            } else if self.anim.open && self.anim.key.is_some() {
+                self.anim.key = None;
+            } else if self.anim.pose_mode {
+                self.anim.pose_mode = false;
             } else {
                 self.selected = None;
                 self.ui_drag = None;
@@ -904,10 +920,11 @@ impl Editor {
         if cmd && n {
             self.new_level();
         }
-        if del && self.modeling.is_none() {
+        let key_selected = self.modeling.is_none() && self.anim_key_shortcut(del, copy, paste);
+        if del && self.modeling.is_none() && !key_selected {
             self.delete_selected();
         }
-        if self.modeling.is_none() {
+        if self.modeling.is_none() && !key_selected {
             if copy {
                 self.copy_selected();
             }
@@ -928,6 +945,7 @@ impl Editor {
         self.updates_ui(ctx);
         self.toasts.ui(ctx, self.view_rect);
         self.script_editor_window(ctx);
+        self.animation_window(ctx);
         let mut open = self.show_help;
         egui::Window::new("RustEZ Controls").open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
             help_text(ui);
@@ -1083,6 +1101,12 @@ fn help_text(ui: &mut egui::Ui) {
         ("S / B", "Smooth the whole mesh (rounder) / Round its edges"),
         ("O / L", "Spherize (push onto a ball) / Relax (even out bumps)"),
         ("A", "Select all / none"),
+        ("Animation & Rigs", ""),
+        ("Details > ➕ Component", "Add Animation (clips) or Rig (bones) to an actor"),
+        ("🔗 Pose Mode", "Click a bone; E rotates it, W moves it (the mesh follows); Esc exits"),
+        ("Shift+W / ✏ Edit Bones", "In Pose Mode: drag a bone tip to place the bone (rest pose only)"),
+        ("Animation Editor", "🔑 Key records the actor or selected bone at the playhead"),
+        ("Timeline", "Drag ♦ keys (Shift = no snap); Delete / Ctrl+C / Ctrl+V on the selected key"),
         ("Editing", ""),
         ("Shift+click", "Add to / remove from the selection (viewport or Outliner)"),
         ("Delete", "Delete selected"),

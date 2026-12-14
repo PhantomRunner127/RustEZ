@@ -10,7 +10,7 @@ use crate::world::WorldSettings;
 const AXIS_COLORS: [Color32; 3] =
     [Color32::from_rgb(225, 85, 85), Color32::from_rgb(115, 200, 95), Color32::from_rgb(95, 145, 245)];
 
-fn vec3_row(ui: &mut egui::Ui, v: &mut Vec3, speed: f64) {
+pub(super) fn vec3_row(ui: &mut egui::Ui, v: &mut Vec3, speed: f64) {
     ui.horizontal(|ui| {
         for i in 0..3 {
             ui.label(RichText::new(["X", "Y", "Z"][i]).color(AXIS_COLORS[i]).strong());
@@ -34,7 +34,7 @@ fn slider(ui: &mut egui::Ui, v: &mut f32, min: f32, max: f32) {
     ui.add(egui::Slider::new(v, min..=max));
 }
 
-fn section(ui: &mut egui::Ui, title: &str, removable: bool, contents: impl FnOnce(&mut egui::Ui)) -> bool {
+pub(super) fn section(ui: &mut egui::Ui, title: &str, removable: bool, contents: impl FnOnce(&mut egui::Ui)) -> bool {
     let mut removed = false;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -73,7 +73,7 @@ pub(super) fn preview_button(ui: &mut egui::Ui, key: impl std::hash::Hash, sound
     }
 }
 
-fn grid(id: impl std::hash::Hash, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn grid(id: impl std::hash::Hash, ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(id).num_columns(2).spacing([10.0, 4.0]).show(ui, contents);
 }
 
@@ -261,7 +261,7 @@ impl Editor {
         ui.label(RichText::new("Tip: click an actor in the viewport or Outliner to edit it.").weak().small());
     }
 
-    fn after_edit(&mut self, undo_fix: impl FnOnce(&mut crate::world::Level)) {
+    pub(super) fn after_edit(&mut self, undo_fix: impl FnOnce(&mut crate::world::Level)) {
         if self.playing() {
             return;
         }
@@ -582,7 +582,7 @@ impl Editor {
                     egui::Grid::new(("ui_anchor", id)).spacing([2.0, 2.0]).show(ui, |ui| {
                         for (i, an) in Anchor::ALL.iter().enumerate() {
                             let on = u.anchor == *an;
-                            let dot = if on { "●" } else { "○" };
+                            let dot = if on { "⚫" } else { "○" };
                             if ui.add(egui::Button::new(dot).selected(on).min_size(egui::vec2(22.0, 18.0))).on_hover_text(an.name()).clicked() && !on {
                                 u.anchor = *an;
                                 u.offset = Vec2::ZERO;
@@ -645,7 +645,7 @@ impl Editor {
                             let icon = match *kind {
                                 "Text" => "🔤",
                                 "Image" => "🖼",
-                                _ => "▭",
+                                _ => "☐",
                             };
                             let r = ui
                                 .dnd_drag_source(egui::Id::new(("ui_order_row", *other)), row, |ui| {
@@ -918,6 +918,9 @@ impl Editor {
             }
         }
 
+        super::animation::rig_ui(ui, a, &mut self.anim);
+        super::animation::animation_ui(ui, a, &mut self.anim);
+
         if let Some(c) = &mut a.camera {
             let removed = section(ui, "Camera", true, |ui| {
                 grid(("cam", id), ui, |ui| {
@@ -1034,6 +1037,15 @@ impl Editor {
                 }
                 if a.camera.is_none() && ui.button("Camera").clicked() {
                     a.camera = Some(CameraComponent::default());
+                    ui.close();
+                }
+                if a.animation.is_none() && ui.button("Animation").on_hover_text("Keyframed clips for this actor").clicked() {
+                    a.animation = Some(Default::default());
+                    self.anim.open = true;
+                    ui.close();
+                }
+                if a.mesh.is_some() && super::animation::rig_of(a).is_none() && ui.button("Rig (Bones)").on_hover_text("Bones that bend this mesh. A basic shape becomes an editable mesh.").clicked() {
+                    super::animation::add_rig(a);
                     ui.close();
                 }
             });

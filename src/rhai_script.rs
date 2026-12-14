@@ -73,6 +73,10 @@ pub fn load(name: &str) -> Option<Box<dyn Script>> {
     })
 }
 
+pub fn from_source(name: &str, code: &str) -> Result<Box<dyn Script>, String> {
+    compile(code).map(|ast| Box::new(RhaiScript::new(name, Rc::new(ast))) as Box<dyn Script>).map_err(|e| e.0)
+}
+
 pub fn check(code: &str) -> Result<(), (String, Option<usize>)> {
     compile(code).map(|_| ())
 }
@@ -381,6 +385,47 @@ fn make_engine() -> Engine {
         .register_fn("texture_offset", || actor(me(), |a| a.mesh.as_ref().map(|m| Vec3::new(m.texture_offset.x, m.texture_offset.y, 0.0)).unwrap_or_default()))
         .register_fn("set_texture_offset", |x: Dynamic, y: Dynamic| actor_mut(me(), |a| a.mesh.get_or_insert_with(Default::default).texture_offset = crate::math::Vec2::new(num(&x), num(&y))))
         .register_fn("set_texture_offset", |i: INT, x: Dynamic, y: Dynamic| actor_mut(i, |a| a.mesh.get_or_insert_with(Default::default).texture_offset = crate::math::Vec2::new(num(&x), num(&y))));
+
+    fn play_anim(i: INT, name: &str, fade: Option<f32>) -> bool {
+        let mut ok = false;
+        actor_mut(i, |a| ok = crate::anim::play(a, name, fade));
+        if !ok {
+            with(|c| {
+                let who = c.world.get(id(i)).map(|a| a.name.clone()).unwrap_or_default();
+                c.world.print(format!("play_animation: {who} has no clip named '{name}'"));
+            });
+        }
+        ok
+    }
+    fn set_bone(i: INT, bone: &str, r: Vec3) {
+        actor_mut(i, |a| crate::anim::write(a, &crate::anim::Channel::Bone(bone.to_string()), r))
+    }
+    e.register_fn("play_animation", |n: &str| play_anim(me(), n, None))
+        .register_fn("play_animation", |i: INT, n: &str| play_anim(i, n, None))
+        .register_fn("play_animation", |i: INT, n: &str, fade: Dynamic| play_anim(i, n, Some(num(&fade))))
+        .register_fn("stop_animation", || actor_mut(me(), crate::anim::stop))
+        .register_fn("stop_animation", |i: INT| actor_mut(i, crate::anim::stop))
+        .register_fn("set_animation_speed", |s: Dynamic| actor_mut(me(), |a| if let Some(c) = a.animation.as_mut() { c.speed = num(&s) }))
+        .register_fn("set_animation_speed", |i: INT, s: Dynamic| actor_mut(i, |a| if let Some(c) = a.animation.as_mut() { c.speed = num(&s) }))
+        .register_fn("is_animation_playing", || actor(me(), |a| crate::anim::is_playing(a, None)))
+        .register_fn("is_animation_playing", |i: INT| actor(i, |a| crate::anim::is_playing(a, None)))
+        .register_fn("is_animation_playing", |i: INT, n: &str| actor(i, |a| crate::anim::is_playing(a, Some(n))))
+        .register_fn("animation_name", || actor(me(), |a| a.rt.anim.clip.clone().unwrap_or_default()))
+        .register_fn("animation_name", |i: INT| actor(i, |a| a.rt.anim.clip.clone().unwrap_or_default()))
+        .register_fn("animation_time", || actor(me(), |a| a.rt.anim.time))
+        .register_fn("animation_time", |i: INT| actor(i, |a| a.rt.anim.time))
+        .register_fn("set_bone_rotation", |b: &str, r: Vec3| set_bone(me(), b, r))
+        .register_fn("set_bone_rotation", |i: INT, b: &str, r: Vec3| set_bone(i, b, r))
+        .register_fn("set_bone_offset", |b: &str, v: Vec3| actor_mut(me(), |a| crate::anim::write(a, &crate::anim::Channel::BoneOffset(b.to_string()), v)))
+        .register_fn("set_bone_offset", |i: INT, b: &str, v: Vec3| actor_mut(i, |a| crate::anim::write(a, &crate::anim::Channel::BoneOffset(b.to_string()), v)))
+        .register_fn("set_bone_offset", |i: INT, b: &str, x: Dynamic, y: Dynamic, z: Dynamic| {
+            let v = Vec3::new(num(&x), num(&y), num(&z));
+            actor_mut(i, |a| crate::anim::write(a, &crate::anim::Channel::BoneOffset(b.to_string()), v))
+        })
+        .register_fn("bone_offset", |b: &str| actor(me(), |a| crate::anim::read(a, &crate::anim::Channel::BoneOffset(b.to_string())).unwrap_or_default()))
+        .register_fn("bone_offset", |i: INT, b: &str| actor(i, |a| crate::anim::read(a, &crate::anim::Channel::BoneOffset(b.to_string())).unwrap_or_default()))
+        .register_fn("bone_rotation", |b: &str| actor(me(), |a| crate::anim::read(a, &crate::anim::Channel::Bone(b.to_string())).unwrap_or_default()))
+        .register_fn("bone_rotation", |i: INT, b: &str| actor(i, |a| crate::anim::read(a, &crate::anim::Channel::Bone(b.to_string())).unwrap_or_default()));
 
     fn ui_mut(i: INT, f: impl FnOnce(&mut crate::ui_actor::UiComponent)) {
         actor_mut(i, |a| {

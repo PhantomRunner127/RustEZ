@@ -14,7 +14,7 @@ pub(super) fn actor_icon(a: &crate::actor::Actor) -> &'static str {
         "Empty" => "◇",
         "Text" => "🔤",
         "Image" => "🖼",
-        "Panel" => "▭",
+        "Panel" => "☐",
         "Sound" => "🔊",
         _ => "■",
     }
@@ -133,6 +133,10 @@ impl Editor {
                 }
                 if ui.button("Scripting Help  F2").clicked() {
                     self.show_script_help = true;
+                    ui.close();
+                }
+                if ui.button("🎬 Animation Editor").on_hover_text("Keyframe clips for the selected actor").clicked() {
+                    self.anim.open = true;
                     ui.close();
                 }
                 ui.separator();

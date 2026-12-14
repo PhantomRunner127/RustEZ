@@ -64,6 +64,10 @@ impl Editor {
             self.modeling_viewport(&ctx, &resp, rect, &painter);
             return;
         }
+        if self.anim.pose_mode {
+            self.pose_viewport(&ctx, &resp, rect, &painter);
+            return;
+        }
 
         let ui_rects = crate::ui_actor::draw_all(&painter, rect, &self.world, false);
         let ui_under = |m: Pos2| ui_rects.iter().rev().find(|(_, r)| r.contains(m)).map(|(id, _)| *id);
@@ -257,6 +261,7 @@ impl Editor {
         for id in &selection {
             if let Some(a) = self.world.get(*id) {
                 draw_selection(&painter, &proj, a);
+                super::animation::draw_bones(&painter, &proj, a, None, false);
             }
         }
         if self.gizmo == GizmoMode::Pivot && self.snap.edges {
@@ -349,12 +354,12 @@ fn hud_and_border(p: &egui::Painter, rect: Rect, world: &mut crate::world::World
     p.text(rect.center_bottom() - egui::vec2(0.0, 10.0), Align2::CENTER_BOTTOM, text, FontId::proportional(14.0), Color32::from_white_alpha(190));
 }
 
-struct Gizmo {
-    origin: Pos2,
-    ends: [Pos2; 3],
-    length: f32,
-    rings: [Vec<(Pos2, Vec3)>; 3],
-    near: [Vec<bool>; 3],
+pub(super) struct Gizmo {
+    pub(super) origin: Pos2,
+    pub(super) ends: [Pos2; 3],
+    pub(super) length: f32,
+    pub(super) rings: [Vec<(Pos2, Vec3)>; 3],
+    pub(super) near: [Vec<bool>; 3],
 }
 
 fn gizmo_axes(a: &Actor, mode: GizmoMode) -> [Vec3; 3] {
@@ -368,10 +373,12 @@ fn gizmo_handles(proj: &Projector, a: &Actor, mode: GizmoMode) -> Option<Gizmo> 
     if a.ui.is_some() {
         return None;
     }
-    let p = a.transform.position;
-    let length = (p - proj.cam.position).length() * 0.16;
+    gizmo_at(proj, a.transform.position, gizmo_axes(a, mode), mode, 1.0)
+}
+
+pub(super) fn gizmo_at(proj: &Projector, p: Vec3, axes: [Vec3; 3], mode: GizmoMode, size: f32) -> Option<Gizmo> {
+    let length = (p - proj.cam.position).length() * 0.16 * size;
     let origin = proj.to_screen(p)?;
-    let axes = gizmo_axes(a, mode);
     let ends = [proj.to_screen(p + axes[0] * length)?, proj.to_screen(p + axes[1] * length)?, proj.to_screen(p + axes[2] * length)?];
     let mut rings: [Vec<(Pos2, Vec3)>; 3] = Default::default();
     let mut near: [Vec<bool>; 3] = Default::default();
@@ -392,11 +399,11 @@ fn gizmo_handles(proj: &Projector, a: &Actor, mode: GizmoMode) -> Option<Gizmo> 
     Some(Gizmo { origin, ends, length, rings, near })
 }
 
-fn dist_to_ring(m: Pos2, ring: &[(Pos2, Vec3)]) -> f32 {
+pub(super) fn dist_to_ring(m: Pos2, ring: &[(Pos2, Vec3)]) -> f32 {
     ring.windows(2).map(|w| dist_to_segment(m, w[0].0, w[1].0)).fold(f32::MAX, f32::min)
 }
 
-fn euler_near(q: glam::Quat, near: Vec3) -> Vec3 {
+pub(super) fn euler_near(q: glam::Quat, near: Vec3) -> Vec3 {
     let (y, x, z) = q.to_euler(glam::EulerRot::YXZ);
     let a = Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees());
     let b = Vec3::new(180.0 - a.x, a.y + 180.0, a.z + 180.0);
@@ -408,7 +415,7 @@ fn euler_near(q: glam::Quat, near: Vec3) -> Vec3 {
     if (a - near).length_squared() <= (b - near).length_squared() { a } else { b }
 }
 
-fn draw_gizmo(p: &egui::Painter, g: &Gizmo, mode: GizmoMode, hovered: Option<usize>) {
+pub(super) fn draw_gizmo(p: &egui::Painter, g: &Gizmo, mode: GizmoMode, hovered: Option<usize>) {
     for i in 0..3 {
         let color = if hovered == Some(i) { Color32::from_rgb(255, 240, 80) } else { AXIS[i] };
         if mode == GizmoMode::Rotate {

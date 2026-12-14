@@ -121,6 +121,7 @@ impl Editor {
             let msg = format!("{} is now an editable mesh (made from a {})", a.name, shape.name());
             self.world.log(msg);
         }
+        self.anim.pose_mode = false;
         self.drag = None;
         self.modeling = Some(ModelEdit {
             actor: id,
@@ -501,19 +502,41 @@ impl Editor {
 
         let me = self.modeling.as_ref().unwrap();
         let hovered_face = if pick == Pick::Faces && me.drag.is_none() && resp.hovered() { hover.and_then(face_under) } else { None };
+        let mut fill_mesh = egui::Mesh::default();
+        let mut outlines = Vec::new();
         for (f, face) in model.faces.iter().enumerate() {
             let sel = me.faces.contains(&f);
             if !sel && hovered_face != Some(f) {
                 continue;
             }
             let poly: Option<Vec<Pos2>> = face.v.iter().map(|p| screen[*p as usize]).collect();
-            let Some(poly) = poly else { continue };
+            let Some(mut poly) = poly else { continue };
+            if poly.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                continue;
+            }
             let fill = if sel { Color32::from_rgba_unmultiplied(255, 150, 30, 70) } else { Color32::from_white_alpha(25) };
             for i in 1..poly.len().saturating_sub(1) {
-                painter.add(egui::Shape::convex_polygon(vec![poly[0], poly[i], poly[i + 1]], fill, Stroke::NONE));
+                let (a, b, c) = (poly[0], poly[i], poly[i + 1]);
+                if ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() < 1.0 {
+                    continue;
+                }
+                let base = fill_mesh.vertices.len() as u32;
+                for p in [a, b, c] {
+                    fill_mesh.colored_vertex(p, fill);
+                }
+                fill_mesh.add_triangle(base, base + 1, base + 2);
             }
-            let stroke = if sel { Stroke::new(2.0f32, SELECT) } else { Stroke::new(1.5f32, Color32::from_white_alpha(160)) };
-            painter.add(egui::Shape::closed_line(poly, stroke));
+            poly.dedup_by(|a, b| a.distance(*b) < 0.5);
+            if poly.len() >= 2 {
+                let stroke = if sel { Stroke::new(2.0f32, SELECT) } else { Stroke::new(1.5f32, Color32::from_white_alpha(160)) };
+                outlines.push((poly, stroke));
+            }
+        }
+        painter.add(egui::Shape::mesh(fill_mesh));
+        for (poly, stroke) in outlines {
+            for i in 0..poly.len() {
+                painter.line_segment([poly[i], poly[(i + 1) % poly.len()]], stroke);
+            }
         }
         for (a, b) in model.edges() {
             if let (Some(pa), Some(pb)) = (screen[a as usize], screen[b as usize]) {
@@ -592,7 +615,7 @@ impl Editor {
                     egui::Grid::new("modeling_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                         section(ui, "Select", "What clicking picks, and what the tools work on");
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut me.pick, Pick::Points, "● Points  1").on_hover_text("Click points (corners) to select them");
+                            ui.selectable_value(&mut me.pick, Pick::Points, "⚫ Points  1").on_hover_text("Click points (corners) to select them");
                             ui.selectable_value(&mut me.pick, Pick::Faces, "■ Faces  2").on_hover_text("Click faces to select them");
                             if tool(ui, true, "All / None", "A", "Select everything, or nothing if everything is selected", "") {
                                 op = Some(Op::SelectAll);
@@ -674,7 +697,7 @@ impl Editor {
 
                         section(ui, "Add", "Add a new shape into this mesh");
                         ui.horizontal(|ui| {
-                            ui.menu_button("➕ Add Shape ▾", |ui| {
+                            ui.menu_button("➕ Add Shape ⏷", |ui| {
                                 for s in AddShape::ALL {
                                     if ui.button(s.name()).clicked() {
                                         op = Some(Op::Add(s));
