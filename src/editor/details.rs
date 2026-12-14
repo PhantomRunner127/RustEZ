@@ -180,11 +180,17 @@ impl Editor {
                     ui.label("Bloom Threshold").on_hover_text("How bright something must be to glow (lower = more glow)");
                     slider(ui, &mut l.bloom_threshold, 0.0, 8.0);
                     ui.end_row();
-                    ui.label("Ambient Occlusion").on_hover_text("Soft shadows in corners and where objects meet");
+                    ui.label("Ambient Occlusion").on_hover_text("Soft shadows in corners, creases and where objects meet.\nIt darkens the soft sky/ambient light (and a little of lamp light),\nso lit surfaces stay bright while hidden nooks go dark.");
                     slider(ui, &mut l.ambient_occlusion, 0.0, 2.0);
                     ui.end_row();
                     ui.label("AO Radius").on_hover_text("How far (m) ambient occlusion reaches");
                     slider(ui, &mut l.ao_radius, 0.1, 3.0);
+                    ui.end_row();
+                    ui.label("Bounce Light").on_hover_text("Light bounces off lit surfaces onto nearby ones and picks up their color\n(a green-lit wall tints the floor next to it green). 0 = off");
+                    slider(ui, &mut l.bounce_light, 0.0, 2.0);
+                    ui.end_row();
+                    ui.label("Light Halos").on_hover_text("Point lights glow softly in the air around them, as if the air is a little dusty. 0 = off");
+                    slider(ui, &mut l.light_halos, 0.0, 2.0);
                     ui.end_row();
                     ui.label("Fog Density").on_hover_text("Haze that fades distant things into the sky. 0 = off");
                     ui.add(egui::Slider::new(&mut l.fog_density, 0.0..=0.1).logarithmic(true).smallest_positive(0.0005));
@@ -722,6 +728,12 @@ impl Editor {
                         }
                     });
                     ui.end_row();
+                    let textured = m.texture.is_some() || m.model.as_ref().is_some_and(|md| md.faces.iter().any(|f| f.texture.is_some()));
+                    if textured {
+                        ui.label("Texture Strength").on_hover_text("How much the texture shows.\n1 = the full texture, 0 = just the plain Color, Metallic and Roughness below.\nAlso fades the texture's bumps and baked shadows.");
+                        slider(ui, &mut m.texture_strength, 0.0, 1.0);
+                        ui.end_row();
+                    }
                     let maps = m.texture.as_deref().and_then(|t| crate::texture::find_maps(t).ok());
                     if m.texture.is_some() {
                         ui.label("Texture Size").on_hover_text("Meters covered by one copy of the texture");
@@ -754,14 +766,14 @@ impl Editor {
                     color_row(ui, &mut m.color);
                     ui.end_row();
                     ui.label("Metallic");
-                    if metal_map {
+                    if metal_map && m.texture_strength >= 0.999 {
                         ui.label(RichText::new("from texture").weak());
                     } else {
                         slider(ui, &mut m.metallic, 0.0, 1.0);
                     }
                     ui.end_row();
                     ui.label("Roughness");
-                    if rough_map {
+                    if rough_map && m.texture_strength >= 0.999 {
                         ui.label(RichText::new("from texture").weak());
                     } else {
                         slider(ui, &mut m.roughness, 0.0, 1.0);
@@ -769,6 +781,18 @@ impl Editor {
                     ui.end_row();
                     ui.label("Glow");
                     slider(ui, &mut m.glow, 0.0, 1.0);
+                    ui.end_row();
+                    ui.label("Opacity").on_hover_text("Below 1 the mesh is see-through, like glass or water.\nSee-through meshes cast no shadows and show their inside walls.");
+                    slider(ui, &mut m.opacity, 0.0, 1.0);
+                    ui.end_row();
+                    ui.label("Glass Shine").on_hover_text("Glass look: edges seen at a glancing angle turn bright and solid,\nand thin streaks of reflected light run along curved surfaces.\nBest with low Opacity and low Roughness. 0 = off.");
+                    slider(ui, &mut m.glass, 0.0, 2.0);
+                    ui.end_row();
+                    ui.label("Inside Tint").on_hover_text("When the camera is inside this mesh, everything looks tinted\nby its color and murky, with a watery wobble (like being underwater).\nNeeds Post Processing (World Settings). 0 = off.");
+                    slider(ui, &mut m.inside_tint, 0.0, 1.0);
+                    ui.end_row();
+                    ui.label("Liquid").on_hover_text("Fills this shape with realistic liquid instead of drawing a surface:\nlight bends through it, it gets deeper in color the thicker it is,\nthe top ripples and reflects, and light shafts and specks drift inside.\nColor = what the liquid lets through. Higher = murkier. Works for Cube, Cylinder and Sphere.\nNeeds Post Processing (World Settings); without it, it shows as a see-through mesh. 0 = off.");
+                    slider(ui, &mut m.liquid, 0.0, 3.0);
                     ui.end_row();
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -875,10 +899,14 @@ impl Editor {
                     if l.kind == LightKind::Point {
                         ui.label("Range (m)");
                         drag(ui, &mut l.range, 0.1, 0.1, 500.0);
-                    } else {
-                        ui.label("Shadows");
-                        ui.checkbox(&mut l.shadows, "");
+                        ui.end_row();
                     }
+                    ui.label("Shadows").on_hover_text(if l.kind == LightKind::Point {
+                        "Things block this light and cast shadows in every direction.\nUp to 4 point lights cast shadows at once; each costs some speed.\nA mesh the light sits inside (like a bulb) is ignored."
+                    } else {
+                        "Things block the sun and cast shadows."
+                    });
+                    ui.checkbox(&mut l.shadows, "");
                     ui.end_row();
                 });
                 if l.kind == LightKind::Sun {
@@ -932,6 +960,14 @@ impl Editor {
                     ui.end_row();
                     ui.label("Field of View");
                     slider(ui, &mut c.fov, 20.0, 120.0);
+                    ui.end_row();
+                    ui.label("Lock Camera");
+                    ui.checkbox(&mut c.locked, "Player can't move the camera or walk")
+                        .on_hover_text("Turns off mouse look, zoom and Player Movement (walk, jump, crouch, sprint) while playing.\nThe view follows the actor's own rotation, so scripts and animations can still turn and move it.");
+                    ui.end_row();
+                    ui.label("Hide Crosshair");
+                    ui.checkbox(&mut c.hide_crosshair, "No crosshair for this camera")
+                        .on_hover_text("Hides the crosshair from World Settings while looking through this camera.");
                     ui.end_row();
                     if c.mode == CameraMode::ThirdPerson {
                         ui.label("Distance");

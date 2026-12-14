@@ -23,6 +23,7 @@ pub mod prefabs;
 pub mod render;
 pub mod rig;
 pub mod anim;
+pub mod vr;
 pub mod script;
 pub mod texture;
 pub mod audio;

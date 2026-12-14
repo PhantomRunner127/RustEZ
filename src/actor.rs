@@ -56,8 +56,26 @@ pub struct MeshComponent {
     pub texture: Option<String>,
     pub texture_size: f32,
     pub texture_offset: Vec2,
+    #[serde(skip_serializing_if = "is_one")]
+    pub texture_strength: f32,
+    #[serde(skip_serializing_if = "is_one")]
+    pub opacity: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub glass: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub inside_tint: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub liquid: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::model::Model>,
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 impl Default for MeshComponent {
@@ -71,6 +89,11 @@ impl Default for MeshComponent {
             texture: None,
             texture_size: 1.0,
             texture_offset: Vec2::ZERO,
+            texture_strength: 1.0,
+            opacity: 1.0,
+            glass: 0.0,
+            inside_tint: 0.0,
+            liquid: 0.0,
             model: None,
         }
     }
@@ -144,11 +167,15 @@ pub struct CameraComponent {
     pub distance: f32,
     pub height: f32,
     pub head_bob: HeadBob,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_crosshair: bool,
 }
 
 impl Default for CameraComponent {
     fn default() -> Self {
-        Self { mode: CameraMode::Attached, fov: 75.0, distance: 7.0, height: 1.0, head_bob: HeadBob::default() }
+        Self { mode: CameraMode::Attached, fov: 75.0, distance: 7.0, height: 1.0, head_bob: HeadBob::default(), locked: false, hide_crosshair: false }
     }
 }
 
@@ -474,6 +501,23 @@ impl Actor {
     }
 }
 
+fn box_hit(o: Vec3, d: Vec3, he: Vec3) -> Option<f32> {
+    let (mut tmin, mut tmax) = (f32::NEG_INFINITY, f32::INFINITY);
+    for i in 0..3 {
+        if d[i].abs() < 1e-8 {
+            if o[i].abs() > he[i] {
+                return None;
+            }
+        } else {
+            let t1 = (-he[i] - o[i]) / d[i];
+            let t2 = (he[i] - o[i]) / d[i];
+            tmin = tmin.max(t1.min(t2));
+            tmax = tmax.min(t1.max(t2));
+        }
+    }
+    (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
+}
+
 pub fn ray_hit(a: &Actor, origin: Vec3, dir: Vec3) -> Option<f32> {
     match &a.mesh {
         Some(mesh) => {
@@ -481,23 +525,13 @@ pub fn ray_hit(a: &Actor, origin: Vec3, dir: Vec3) -> Option<f32> {
             let o = inv.transform_point3(origin);
             let d = inv.transform_vector3(dir);
             if let Some(model) = &mesh.model {
+                let (c, h) = model.bounds();
+                if box_hit(o - c, d, h + Vec3::splat(1e-3)).is_none() {
+                    return None;
+                }
                 return model.ray_pick(o, d).map(|(_, t)| t);
             }
-            let he = mesh.shape.half_extents().max(Vec3::splat(0.05));
-            let (mut tmin, mut tmax) = (f32::NEG_INFINITY, f32::INFINITY);
-            for i in 0..3 {
-                if d[i].abs() < 1e-8 {
-                    if o[i].abs() > he[i] {
-                        return None;
-                    }
-                } else {
-                    let t1 = (-he[i] - o[i]) / d[i];
-                    let t2 = (he[i] - o[i]) / d[i];
-                    tmin = tmin.max(t1.min(t2));
-                    tmax = tmax.min(t1.max(t2));
-                }
-            }
-            (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
+            box_hit(o, d, mesh.shape.half_extents().max(Vec3::splat(0.05)))
         }
         None => {
             let oc = origin - a.transform.position;

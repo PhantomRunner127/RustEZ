@@ -30,10 +30,20 @@ fn model_name(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
+type Lists = (Vec<String>, Vec<String>, Vec<String>);
+
 #[derive(Default)]
-pub struct Thumbs(HashMap<String, Option<egui::TextureHandle>>);
+pub struct Thumbs(HashMap<String, Option<egui::TextureHandle>>, Option<(std::time::Instant, Lists)>);
 
 impl Thumbs {
+    fn lists(&mut self) -> Lists {
+        let fresh = self.1.as_ref().is_some_and(|(at, _)| at.elapsed().as_secs_f32() < 1.5);
+        if !fresh {
+            self.1 = Some((std::time::Instant::now(), (crate::texture::available(), crate::model::available(), crate::audio::available())));
+        }
+        self.1.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+    }
+
     fn get(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
         self.0
             .entry(path.to_string())
@@ -49,6 +59,7 @@ impl Thumbs {
 
     pub fn clear(&mut self) {
         self.0.clear();
+        self.1 = None;
     }
 }
 
@@ -137,9 +148,7 @@ impl Editor {
 
     fn content(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let textures = crate::texture::available();
-        let models = crate::model::available();
-        let sounds = crate::audio::available();
+        let (textures, models, sounds) = self.thumbs.lists();
         let selected_tex = self.selected.and_then(|id| self.world.get(id)).and_then(|a| a.mesh.as_ref()).and_then(|m| m.texture.clone());
         let mut place = None;
         egui::ScrollArea::vertical().id_salt("content_scroll").auto_shrink([false, false]).show(ui, |ui| {

@@ -139,6 +139,10 @@ impl Editor {
                     self.anim.open = true;
                     ui.close();
                 }
+                if ui.button("⏺ Record from VR").on_hover_text("Record your SteamVR headset and controllers onto the selected actor").clicked() {
+                    self.anim.vr_open = true;
+                    ui.close();
+                }
                 ui.separator();
                 if ui.button("Check for Updates").clicked() {
                     self.updates.check();
@@ -194,6 +198,10 @@ impl Editor {
                     if ui.button("⟳ Restart").clicked() {
                         self.restart();
                     }
+                    let t = self.world.time.max(0.0);
+                    let clock = format!("⏱ {}:{:05.2}", (t / 60.0) as u32, t % 60.0);
+                    ui.label(RichText::new(clock).monospace().strong())
+                        .on_hover_text(format!("Time since Play: {t:.2} s (pauses with the game)"));
                 } else {
                     let play = egui::Button::new(RichText::new("▶ Play").strong().color(Color32::WHITE))
                         .fill(Color32::from_rgb(40, 140, 60));

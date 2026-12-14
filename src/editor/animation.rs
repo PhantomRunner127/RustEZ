@@ -38,6 +38,7 @@ pub(super) struct AnimEditor {
     pub pose_mode: bool,
     pub key: Option<(Channel, usize)>,
     pub copied: Option<Vec3>,
+    pub vr_open: bool,
     actor: Option<ActorId>,
     key_drag: Option<(Channel, usize, f32, f32)>,
     scrubbing: bool,
@@ -48,8 +49,8 @@ pub(super) struct AnimEditor {
 
 impl AnimEditor {
     pub fn reset(&mut self) {
-        let (open, autokey, copied) = (self.open, self.autokey, self.copied);
-        *self = AnimEditor { open, autokey, copied, ..Default::default() };
+        let (open, autokey, copied, vr_open) = (self.open, self.autokey, self.copied, self.vr_open);
+        *self = AnimEditor { open, autokey, copied, vr_open, ..Default::default() };
     }
 
     pub fn follow(&mut self, id: ActorId) {
@@ -86,8 +87,8 @@ pub(super) fn add_rig(a: &mut Actor) {
     let bottom = c - Vec3::new(0.0, h.y, 0.0);
     let top = c + Vec3::new(0.0, h.y, 0.0);
     let mut rig = Rig::default();
-    rig.bones.push(crate::rig::Bone { name: "Root".into(), parent: None, head: bottom, tail: c, pose: Vec3::ZERO, offset: Vec3::ZERO });
-    rig.bones.push(crate::rig::Bone { name: "Upper".into(), parent: Some(0), head: c, tail: top, pose: Vec3::ZERO, offset: Vec3::ZERO });
+    rig.bones.push(crate::rig::Bone { name: "Root".into(), parent: None, head: bottom, tail: c, pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 });
+    rig.bones.push(crate::rig::Bone { name: "Upper".into(), parent: Some(0), head: c, tail: top, pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 });
     model.rig = Some(rig);
 }
 
@@ -395,6 +396,9 @@ impl Editor {
                 if ui.checkbox(&mut auto, "Autoplay").changed() {
                     an.autoplay = if auto { an.clips[st.clip].name.clone() } else { String::new() };
                 }
+                if ui.button("⏺ Record from VR").on_hover_text("Record your headset and controllers through SteamVR into a new clip").clicked() {
+                    st.vr_open = true;
+                }
             });
             ui.separator();
             ui.vertical(|ui| {
@@ -419,13 +423,13 @@ impl Editor {
                     ui.label("Length");
                     ui.add(egui::DragValue::new(&mut clip.length).speed(0.01).range(0.05..=600.0).max_decimals(2).suffix(" s"));
                     ui.checkbox(&mut clip.looping, "Loop");
-                    egui::ComboBox::from_id_salt(("interp", id)).selected_text(clip.interp.name()).width(70.0).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt(("interp", id)).selected_text(clip.interp.name()).width(105.0).show_ui(ui, |ui| {
                         for i in Interp::ALL {
-                            ui.selectable_value(&mut clip.interp, i, i.name());
+                            ui.selectable_value(&mut clip.interp, i, i.name()).on_hover_text(i.hint());
                         }
                     })
                     .response
-                    .on_hover_text("How values move between keys");
+                    .on_hover_text("The clip's ease: how values move between keys. A key can pick its own ease instead.");
                 });
                 ui.horizontal(|ui| {
                     let what = match &pose_bone {
@@ -485,9 +489,25 @@ impl Editor {
                             vec3_row(ui, &mut kv, if ch.is_angle() { 0.5 } else { 0.01 });
                             if kt != k.t || kv != k.v {
                                 let tr = clip.track_mut(&ch);
-                                tr.keys[i] = crate::anim::Key { t: kt, v: kv };
+                                tr.keys[i] = crate::anim::Key { t: kt, v: kv, ease: k.ease };
                                 tr.sort();
                                 st.key = tr.keys.iter().position(|q| q.t == kt && q.v == kv).map(|j| (ch.clone(), j));
+                            }
+                            let mut ke = k.ease;
+                            let shown = ke.map_or(format!("Clip ({})", clip.interp.name()), |e| e.name().to_string());
+                            egui::ComboBox::from_id_salt(("key_ease", id)).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut ke, None, format!("Clip ({})", clip.interp.name()))
+                                    .on_hover_text("Use the clip's ease");
+                                for e in Interp::ALL {
+                                    ui.selectable_value(&mut ke, Some(e), e.name()).on_hover_text(e.hint());
+                                }
+                            })
+                            .response
+                            .on_hover_text("How this key eases into the next one");
+                            if ke != k.ease {
+                                if let Some(key) = clip.track_mut(&ch).keys.get_mut(i) {
+                                    key.ease = ke;
+                                }
                             }
                             if ui.small_button("Copy").on_hover_text("Ctrl+C").clicked() {
                                 st.copied = Some(k.v);

@@ -9,15 +9,66 @@ pub enum Interp {
     Smooth,
     Linear,
     Step,
+    SuperSmooth,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Sine,
+    Snappy,
+    Overshoot,
+    Anticipate,
+    Bounce,
+    Elastic,
 }
 
 impl Interp {
-    pub const ALL: [Interp; 3] = [Interp::Smooth, Interp::Linear, Interp::Step];
+    pub const ALL: [Interp; 13] = [
+        Interp::Smooth,
+        Interp::SuperSmooth,
+        Interp::Linear,
+        Interp::Step,
+        Interp::EaseIn,
+        Interp::EaseOut,
+        Interp::EaseInOut,
+        Interp::Sine,
+        Interp::Snappy,
+        Interp::Overshoot,
+        Interp::Anticipate,
+        Interp::Bounce,
+        Interp::Elastic,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Interp::Smooth => "Smooth",
             Interp::Linear => "Linear",
             Interp::Step => "Step",
+            Interp::SuperSmooth => "Super Smooth",
+            Interp::EaseIn => "Ease In",
+            Interp::EaseOut => "Ease Out",
+            Interp::EaseInOut => "Ease In-Out",
+            Interp::Sine => "Sine",
+            Interp::Snappy => "Snappy",
+            Interp::Overshoot => "Overshoot",
+            Interp::Anticipate => "Anticipate",
+            Interp::Bounce => "Bounce",
+            Interp::Elastic => "Elastic",
+        }
+    }
+    pub fn hint(self) -> &'static str {
+        match self {
+            Interp::Smooth => "Starts and stops gently",
+            Interp::Linear => "Constant speed, no easing",
+            Interp::Step => "Jumps to the next key, no in-between",
+            Interp::SuperSmooth => "Even gentler start and stop than Smooth",
+            Interp::EaseIn => "Starts slow, ends fast",
+            Interp::EaseOut => "Starts fast, ends slow",
+            Interp::EaseInOut => "Slow, fast in the middle, slow",
+            Interp::Sine => "Soft, wave-like start and stop",
+            Interp::Snappy => "Waits, zips across, then settles",
+            Interp::Overshoot => "Goes a bit past the next key, then settles back",
+            Interp::Anticipate => "Pulls back a little before moving",
+            Interp::Bounce => "Bounces into place like a dropped ball",
+            Interp::Elastic => "Springs past the key and wobbles into place",
         }
     }
 }
@@ -55,6 +106,8 @@ impl Channel {
 pub struct Key {
     pub t: f32,
     pub v: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ease: Option<Interp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,7 +125,7 @@ impl Track {
         match self.keys.iter_mut().find(|k| (k.t - t).abs() < 1e-3) {
             Some(k) => k.v = v,
             None => {
-                self.keys.push(Key { t, v });
+                self.keys.push(Key { t, v, ease: None });
                 self.sort();
             }
         }
@@ -135,11 +188,61 @@ impl Clip {
 }
 
 pub fn ease(interp: Interp, f: f32) -> f32 {
+    use std::f32::consts::PI;
     let f = f.clamp(0.0, 1.0);
+    let (c1, c3) = (1.70158f32, 2.70158f32);
     match interp {
         Interp::Linear => f,
         Interp::Smooth => f * f * (3.0 - 2.0 * f),
         Interp::Step => 0.0,
+        Interp::SuperSmooth => f * f * f * (f * (f * 6.0 - 15.0) + 10.0),
+        Interp::EaseIn => f * f * f,
+        Interp::EaseOut => 1.0 - (1.0 - f).powi(3),
+        Interp::EaseInOut => {
+            if f < 0.5 {
+                4.0 * f * f * f
+            } else {
+                1.0 - (-2.0 * f + 2.0).powi(3) / 2.0
+            }
+        }
+        Interp::Sine => -((PI * f).cos() - 1.0) / 2.0,
+        Interp::Snappy => {
+            if f <= 0.0 {
+                0.0
+            } else if f >= 1.0 {
+                1.0
+            } else if f < 0.5 {
+                2f32.powf(20.0 * f - 10.0) / 2.0
+            } else {
+                (2.0 - 2f32.powf(-20.0 * f + 10.0)) / 2.0
+            }
+        }
+        Interp::Overshoot => 1.0 + c3 * (f - 1.0).powi(3) + c1 * (f - 1.0).powi(2),
+        Interp::Anticipate => c3 * f * f * f - c1 * f * f,
+        Interp::Bounce => {
+            let (n, d) = (7.5625f32, 2.75f32);
+            if f < 1.0 / d {
+                n * f * f
+            } else if f < 2.0 / d {
+                let g = f - 1.5 / d;
+                n * g * g + 0.75
+            } else if f < 2.5 / d {
+                let g = f - 2.25 / d;
+                n * g * g + 0.9375
+            } else {
+                let g = f - 2.625 / d;
+                n * g * g + 0.984375
+            }
+        }
+        Interp::Elastic => {
+            if f <= 0.0 {
+                0.0
+            } else if f >= 1.0 {
+                1.0
+            } else {
+                2f32.powf(-10.0 * f) * ((f * 10.0 - 0.75) * (2.0 * PI / 3.0)).sin() + 1.0
+            }
+        }
     }
 }
 
@@ -155,12 +258,12 @@ pub fn sample_keys(keys: &[Key], t: f32, interp: Interp, wrap: Option<f32>) -> O
         };
         let gap = len - last.t + first.t;
         let since = if t >= last.t { t - last.t } else { t + len - last.t };
-        return Some(last.v.lerp(first.v, ease(interp, since / gap.max(1e-4))));
+        return Some(last.v.lerp(first.v, ease(last.ease.unwrap_or(interp), since / gap.max(1e-4))));
     }
     let i = keys.iter().position(|k| k.t > t)?;
     let (a, b) = (keys[i - 1], keys[i]);
     let f = (t - a.t) / (b.t - a.t).max(1e-6);
-    Some(a.v.lerp(b.v, ease(interp, f)))
+    Some(a.v.lerp(b.v, ease(a.ease.unwrap_or(interp), f)))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

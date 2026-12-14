@@ -51,9 +51,11 @@ pub fn draw(p: &egui::Painter, rect: Rect, world: &World) -> Vec<(crate::actor::
 
 fn crosshair(p: &egui::Painter, rect: Rect, world: &World) {
     let c = &world.settings.crosshair;
-    let first_person = crate::game::Game::camera_actor(world)
-        .and_then(|a| a.camera.as_ref())
-        .is_some_and(|cam| cam.mode == crate::actor::CameraMode::Attached);
+    let cam = crate::game::Game::camera_actor(world).and_then(|a| a.camera.as_ref());
+    let first_person = cam.is_some_and(|cam| cam.mode == crate::actor::CameraMode::Attached);
+    if cam.is_some_and(|cam| cam.hide_crosshair) {
+        return;
+    }
     if c.style == CrosshairStyle::None || !(first_person || c.always) {
         return;
     }

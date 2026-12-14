@@ -1,5 +1,6 @@
 
 mod animation;
+mod vr_record;
 mod content;
 mod export_ui;
 mod import;
@@ -102,6 +103,7 @@ pub struct Editor {
     pub typing: bool,
     modeling: Option<modeling::ModelEdit>,
     anim: animation::AnimEditor,
+    vr: vr_record::VrPanel,
     content_tab: bool,
     thumbs: content::Thumbs,
 }
@@ -160,6 +162,7 @@ impl Editor {
             typing: false,
             modeling: None,
             anim: Default::default(),
+            vr: Default::default(),
             content_tab: true,
             thumbs: Default::default(),
         };
@@ -946,6 +949,7 @@ impl Editor {
         self.toasts.ui(ctx, self.view_rect);
         self.script_editor_window(ctx);
         self.animation_window(ctx);
+        self.vr_window(ctx);
         let mut open = self.show_help;
         egui::Window::new("RustEZ Controls").open(&mut open).collapsible(false).default_width(420.0).show(ctx, |ui| {
             help_text(ui);
@@ -1106,6 +1110,7 @@ fn help_text(ui: &mut egui::Ui) {
         ("🔗 Pose Mode", "Click a bone; E rotates it, W moves it (the mesh follows); Esc exits"),
         ("Shift+W / ✏ Edit Bones", "In Pose Mode: drag a bone tip to place the bone (rest pose only)"),
         ("Animation Editor", "🔑 Key records the actor or selected bone at the playhead"),
+        ("⏺ Record from VR", "With SteamVR running: headset drives the body and Head bone, controllers drive Hand.L and Hand.R"),
         ("Timeline", "Drag ♦ keys (Shift = no snap); Delete / Ctrl+C / Ctrl+V on the selected key"),
         ("Editing", ""),
         ("Shift+click", "Add to / remove from the selection (viewport or Outliner)"),

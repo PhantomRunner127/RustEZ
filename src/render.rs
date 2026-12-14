@@ -10,7 +10,112 @@ use crate::camera::ViewCamera;
 use crate::math::*;
 use crate::world::World;
 
-type Object3d = td::Gm<td::Mesh, td::PhysicalMaterial>;
+type Object3d = td::Gm<td::Mesh, Material>;
+
+struct Material {
+    base: td::PhysicalMaterial,
+    glass: f32,
+    ssao: Option<std::sync::Arc<td::Texture2D>>,
+    tex_mix: Option<[f32; 3]>,
+}
+
+impl Material {
+    fn new(ctx: &td::Context) -> Self {
+        Self { base: td::PhysicalMaterial::new_opaque(ctx, &td::CpuMaterial::default()), glass: 0.0, ssao: None, tex_mix: None }
+    }
+}
+
+impl std::ops::Deref for Material {
+    type Target = td::PhysicalMaterial;
+    fn deref(&self) -> &td::PhysicalMaterial {
+        &self.base
+    }
+}
+
+impl std::ops::DerefMut for Material {
+    fn deref_mut(&mut self) -> &mut td::PhysicalMaterial {
+        &mut self.base
+    }
+}
+
+const GLASS_SHADE: &str = "{
+        vec3 gv = normalize(cameraPosition - pos);
+        float gf = pow(1.0 - clamp(abs(dot(gv, normal)), 0.0, 1.0), 4.0);
+        vec3 gr = reflect(-gv, normal);
+        vec2 gh = normalize(gr.xz + vec2(1e-5));
+        float gs = pow(max(dot(gh, normalize(vec2(0.8, 0.6))), 0.0), 900.0) * 1.6
+                 + pow(max(dot(gh, normalize(vec2(-0.7, 0.7))), 0.0), 2500.0) * 0.9
+                 + pow(max(dot(gh, normalize(vec2(0.1, -1.0))), 0.0), 300.0) * 0.35;
+        gs *= smoothstep(-0.6, 0.3, gr.y + 0.4);
+        outColor.rgb += glassShine * (vec3(0.85, 0.95, 0.9) * gf * 0.7 + vec3(1.0) * gs);
+        outColor.a = clamp(mix(surface_color.a, 1.0, glassShine * gf * 0.85) + glassShine * gs, 0.0, 1.0);
+    }
+    outColor.rgb = tone_mapping(outColor.rgb);";
+
+impl td::Material for Material {
+    fn fragment_shader_source(&self, lights: &[&dyn td::Light]) -> String {
+        let mut src = self.base.fragment_shader_source(lights);
+        let ssao = self.ssao.is_some();
+        if self.glass <= 0.0 && !ssao && self.tex_mix.is_none() {
+            return src;
+        }
+        let mut head = String::new();
+        if self.glass > 0.0 {
+            head.push_str("uniform float glassShine;\n");
+            src = src
+                .replacen("outColor.a = surface_color.a;", "", 1)
+                .replacen("outColor.rgb = tone_mapping(outColor.rgb);", GLASS_SHADE, 1);
+        }
+        if self.tex_mix.is_some() {
+            head.push_str("uniform vec3 texMix;\n");
+            src = src
+                .replacen("surface_color *= c;", "surface_color *= mix(vec4(1.0), c, texMix.x);", 1)
+                .replacen("roughness_factor *= t.x;", "roughness_factor = mix(texMix.y, roughness_factor * t.x, texMix.x);", 1)
+                .replacen("metallic_factor *= t.y;", "metallic_factor = mix(texMix.z, metallic_factor * t.y, texMix.x);", 1);
+        }
+        if ssao {
+            head.push_str("uniform sampler2D ssaoTex;\n");
+            src = src
+                .replacen("float occlusion = 1.0;", "float occlusion = texelFetch(ssaoTex, ivec2(gl_FragCoord.xy), 0).r;", 1)
+                .replacen("occlusion = mix(1.0,", "occlusion *= mix(1.0,", 1);
+        }
+        src.replacen("void main()", &format!("{head}void main()"), 1)
+    }
+
+    fn id(&self) -> td::EffectMaterialId {
+        let id = self.base.id();
+        if self.glass <= 0.0 && self.ssao.is_none() && self.tex_mix.is_none() {
+            return id;
+        }
+        let glass = if self.glass > 0.0 { 0x20 } else { 0 };
+        let ssao = if self.ssao.is_some() { 0x40 } else { 0 };
+        let mix = if self.tex_mix.is_some() { 0x80 } else { 0 };
+        td::EffectMaterialId(0x4200 | glass | ssao | mix | (id.0 & 0x1f))
+    }
+
+    fn use_uniforms(&self, program: &td::Program, viewer: &dyn td::Viewer, lights: &[&dyn td::Light]) {
+        self.base.use_uniforms(program, viewer, lights);
+        if self.glass > 0.0 {
+            program.use_uniform_if_required("glassShine", self.glass);
+        }
+        if let Some(t) = &self.ssao {
+            program.use_texture("ssaoTex", t);
+        }
+        if let Some([s, r, m]) = self.tex_mix {
+            program.use_uniform_if_required("texMix", td::vec3(s, r, m));
+        }
+    }
+
+    fn render_states(&self) -> td::RenderStates {
+        self.base.render_states()
+    }
+
+    fn material_type(&self) -> td::MaterialType {
+        self.base.material_type()
+    }
+}
+
+
 
 #[derive(Clone, Copy)]
 enum Ax {
@@ -44,6 +149,7 @@ enum MeshKey {
         uv_offset: [i32; 2],
     },
     Model { hash: u64, group: usize },
+    EyeBar,
 }
 
 struct GpuTexture {
@@ -67,12 +173,23 @@ pub struct Renderer {
     context: td::Context,
     shapes: HashMap<Shape, ShapeMesh>,
     objects: HashMap<ActorId, Vec<(MeshKey, Object3d)>>,
+    groups: HashMap<ActorId, (u64, ModelGroups)>,
+    geometry_rev: u64,
     textures: HashMap<String, Option<Rc<GpuTexture>>>,
     suns: HashMap<ActorId, crate::shadow::SunLight>,
+    points: HashMap<ActorId, crate::shadow::PointLight>,
     sky: Option<Sky>,
     post: Option<crate::post::Post>,
+    eye_post: Option<crate::post::Post>,
+    eye: Option<td::Camera>,
+    hide: Option<ActorId>,
+    fast: bool,
+    pub quick: bool,
+    hand_cubes: Vec<Object3d>,
+    hand_poses: Vec<(Mat4, Color)>,
     grid: td::Gm<td::Mesh, td::ColorMaterial>,
     pub messages: Vec<String>,
+    start: std::time::Instant,
 }
 
 fn td_vec(v: Vec3) -> td::Vec3 {
@@ -102,12 +219,23 @@ impl Renderer {
             context: context.clone(),
             shapes,
             objects: HashMap::new(),
+            groups: HashMap::new(),
+            geometry_rev: 0,
             textures: HashMap::new(),
             suns: HashMap::new(),
+            points: HashMap::new(),
             sky: None,
             post: None,
+            eye_post: None,
+            eye: None,
+            hide: None,
+            fast: false,
+            quick: false,
+            hand_cubes: Vec::new(),
+            hand_poses: Vec::new(),
             grid,
             messages: Vec::new(),
+            start: std::time::Instant::now(),
         }
     }
 
@@ -157,6 +285,32 @@ impl Renderer {
         self.sky = Some(Sky { key, ambient, skybox, mean });
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_eye(
+        &mut self,
+        target: &td::RenderTarget,
+        w: u32,
+        h: u32,
+        cam: &ViewCamera,
+        eye: td::Camera,
+        world: &World,
+        hide: Option<ActorId>,
+        fast: bool,
+        hands: &[(Mat4, Color)],
+    ) {
+        self.hand_poses = hands.to_vec();
+        std::mem::swap(&mut self.post, &mut self.eye_post);
+        self.eye = Some(eye);
+        self.hide = hide;
+        self.fast = fast;
+        self.render(target, td::Viewport::new_at_origo(w, h), cam, world, false, false);
+        self.eye = None;
+        self.hide = None;
+        self.fast = false;
+        self.hand_poses.clear();
+        std::mem::swap(&mut self.post, &mut self.eye_post);
+    }
+
     pub fn render(
         &mut self,
         target: &td::RenderTarget,
@@ -171,6 +325,16 @@ impl Renderer {
         }
         let ctx = self.context.clone();
         let mut visible: Vec<ActorId> = Vec::new();
+        let eye_cam = self.eye.clone();
+        let hide = self.hide;
+        let mk = |vp: td::Viewport| match &eye_cam {
+            Some(c) => {
+                let mut c = c.clone();
+                c.set_viewport(vp);
+                c
+            }
+            None => cam.to_three_d(vp),
+        };
         let eyes = if playing {
             crate::game::Game::camera_actor(world)
                 .filter(|a| a.camera.as_ref().is_some_and(|c| c.mode == CameraMode::Attached))
@@ -178,10 +342,38 @@ impl Renderer {
         } else {
             None
         };
+        let post_on = world.settings.lighting.post_processing && !self.fast && !self.quick;
+        if post_on && !self.post.as_ref().is_some_and(|p| p.fits(viewport.width, viewport.height, 4)) {
+            self.post = Some(crate::post::Post::new(&ctx, viewport.width, viewport.height, 4));
+        }
+        let ao_tex = self.post.as_ref().filter(|_| post_on && world.settings.lighting.ambient_occlusion > 0.001).map(|p| p.ao_texture());
+        let mut halos: Vec<(Vec3, Vec3, f32)> = Vec::new();
+        let mut liquids: Vec<crate::post::Liquid> = Vec::new();
         for a in &world.actors {
             let Some(mesh) = &a.mesh else { continue };
+            if Some(a.id) == hide {
+                continue;
+            }
             if playing && (a.hidden_in_game || a.rt.pending_destroy || a.is_template() || Some(a.id) == eyes) {
                 continue;
+            }
+            if post_on && mesh.liquid > 0.0 && mesh.model.is_none() {
+                let shape = match mesh.shape {
+                    Shape::Cube => Some(0),
+                    Shape::Cylinder => Some(1),
+                    Shape::Sphere => Some(2),
+                    _ => None,
+                };
+                if let Some(shape) = shape {
+                    let c = mesh.color;
+                    liquids.push(crate::post::Liquid {
+                        inv: a.transform.matrix().inverse(),
+                        shape,
+                        color: Vec3::new(to_linear(c.r), to_linear(c.g), to_linear(c.b)),
+                        density: mesh.liquid,
+                    });
+                    continue;
+                }
             }
             let posed = mesh.model.as_ref().and_then(|m| m.posed());
             let model_opt = posed.as_ref().or(mesh.model.as_ref());
@@ -195,28 +387,46 @@ impl Renderer {
                         uv_scale: textured.then(|| (scale * 100.0).round().as_ivec3().to_array()),
                         uv_offset: (mesh.texture_offset * 1000.0).round().as_ivec2().to_array(),
                     };
-                    vec![(key, tex, mesh.color)]
+                    let mut v = vec![(key, tex, mesh.color)];
+                    if mesh.shape == Shape::Capsule && a.is_player() {
+                        v.push((MeshKey::EyeBar, None, Color::rgb(0.04, 0.05, 0.07)));
+                    }
+                    v
                 }
                 Some(model) => {
                     let hash = model_hash(model, mesh, scale);
-                    model_groups(model, mesh)
-                        .into_iter()
+                    let cached = self.groups.entry(a.id).or_insert_with(|| (hash ^ 1, Vec::new()));
+                    if cached.0 != hash {
+                        *cached = (hash, model_groups(model, mesh));
+                    }
+                    cached
+                        .1
+                        .iter()
                         .enumerate()
-                        .map(|(i, (tex, tint, _))| (MeshKey::Model { hash, group: i }, tex, tint))
+                        .map(|(i, (tex, tint, _))| (MeshKey::Model { hash, group: i }, tex.clone(), *tint))
                         .collect()
                 }
             };
             let keys: Vec<MeshKey> = parts.iter().map(|p| p.0.clone()).collect();
             let current: Vec<MeshKey> = self.objects.get(&a.id).map(|v| v.iter().map(|p| p.0.clone()).collect()).unwrap_or_default();
             if current != keys {
+                self.geometry_rev += 1;
                 let mut old: Vec<Object3d> = self.objects.remove(&a.id).map(|v| v.into_iter().map(|p| p.1).collect()).unwrap_or_default();
                 let cpus: Vec<td::CpuMesh> = match model_opt {
                     None => {
                         let shape = &self.shapes[&mesh.shape];
                         let textured = matches!(keys[0], MeshKey::Shape { uv_scale: Some(_), .. });
-                        vec![if textured { scaled_uvs(shape, scale, mesh.texture_offset) } else { shape.mesh.clone() }]
+                        let mut v = vec![if textured { scaled_uvs(shape, scale, mesh.texture_offset) } else { shape.mesh.clone() }];
+                        if keys.contains(&MeshKey::EyeBar) {
+                            v.push(eye_bar_mesh());
+                        }
+                        v
                     }
-                    Some(model) => model_groups(model, mesh).into_iter().map(|(_, _, faces)| model_mesh(model, &faces, scale, mesh.texture_offset)).collect(),
+                    Some(model) => {
+                        let own = !texture_overridden(model, mesh);
+                        let groups = self.groups.get(&a.id).map(|g| &g.1);
+                        groups.into_iter().flatten().map(|(_, _, faces)| model_mesh(model, faces, scale, mesh.texture_offset, own)).collect()
+                    }
                 };
                 let built = cpus
                     .iter()
@@ -224,7 +434,7 @@ impl Renderer {
                         Some(gm) => td::Gm::new(td::Mesh::new(&ctx, cpu), gm.material),
                         None => td::Gm::new(
                             td::Mesh::new(&ctx, cpu),
-                            td::PhysicalMaterial::new_opaque(&ctx, &td::CpuMaterial::default()),
+                            Material::new(&ctx),
                         ),
                     })
                     .collect::<Vec<_>>();
@@ -236,10 +446,16 @@ impl Renderer {
             for ((_, gm), ((_, _, tint), tex)) in self.objects.get_mut(&a.id).unwrap().iter_mut().zip(parts.iter().zip(texs)) {
                 gm.geometry.set_transformation(m4);
                 set_material(&mut gm.material, mesh, *tint, tex.as_deref());
+                gm.material.glass = mesh.glass.clamp(0.0, 2.0);
+                let strength = mesh.texture_strength.clamp(0.0, 1.0);
+                gm.material.tex_mix = ((gm.material.albedo_texture.is_some() || gm.material.metallic_roughness_texture.is_some()) && strength < 0.999)
+                    .then(|| [strength, mesh.roughness.clamp(0.02, 1.0), mesh.metallic.clamp(0.0, 1.0)]);
+                gm.material.ssao = ao_tex.clone().filter(|_| !gm.material.is_transparent);
             }
             visible.push(a.id);
         }
         self.objects.retain(|id, _| world.actors.iter().any(|a| a.id == *id && a.mesh.is_some()));
+        self.groups.retain(|id, _| self.objects.contains_key(id));
 
         let s = &world.settings;
         let lighting = s.lighting;
@@ -252,8 +468,26 @@ impl Renderer {
         let sky = self.sky.as_mut().unwrap();
         sky.ambient.intensity = s.ambient_intensity / sky.mean;
         sky.ambient.color = srgba(s.ambient_color);
-        let drawn: Vec<&Object3d> = visible.iter().flat_map(|id| self.objects[id].iter().map(|p| &p.1)).collect();
-        let mut points = Vec::new();
+        let mut hand_poses = self.hand_poses.clone();
+        if let Some(me) = eyes.and_then(|id| world.get(id)) {
+            hand_poses.extend(crate::vr::hand_blocks(me));
+        }
+        while self.hand_cubes.len() < hand_poses.len() {
+            let cube = td::Gm::new(td::Mesh::new(&ctx, &self.shapes[&Shape::Cube].mesh), Material::new(&ctx));
+            self.hand_cubes.push(cube);
+        }
+        for (gm, (m, c)) in self.hand_cubes.iter_mut().zip(&hand_poses) {
+            gm.geometry.set_transformation(td_mat(*m));
+            gm.material.albedo = srgba(*c);
+            gm.material.metallic = 0.0;
+            gm.material.roughness = 0.6;
+            gm.material.ssao = ao_tex.clone();
+        }
+        let shown = hand_poses.len();
+        let mut drawn: Vec<&Object3d> = visible.iter().flat_map(|id| self.objects[id].iter().map(|p| &p.1)).collect();
+        drawn.extend(self.hand_cubes.iter().take(shown));
+        let mut point_ids = Vec::new();
+        let mut shadowed = 0;
         let mut sun_ids = Vec::new();
         for a in &world.actors {
             let Some(l) = &a.light else { continue };
@@ -263,7 +497,8 @@ impl Renderer {
                     light.intensity = l.intensity;
                     light.color = srgba(l.color);
                     light.direction = td_vec(a.transform.forward());
-                    if l.shadows && !drawn.is_empty() {
+                    if self.fast {
+                    } else if l.shadows && !drawn.is_empty() {
                         let mut bounds = td::AxisAlignedBoundingBox::EMPTY;
                         for g in &drawn {
                             bounds.expand_with_aabb(td::Geometry::aabb(&g.geometry));
@@ -274,7 +509,7 @@ impl Renderer {
                             fov: cam.fov,
                             aspect: viewport.width as f32 / viewport.height.max(1) as f32,
                         };
-                        let casters = drawn.iter().map(|g| &g.geometry as &dyn td::Geometry);
+                        let casters = drawn.iter().filter(|g| !g.material.is_transparent).map(|g| &g.geometry as &dyn td::Geometry);
                         light.update_shadows(&ctx, lighting.shadow_quality.resolution(), &view, bounds, casters);
                     } else {
                         light.clear_shadows();
@@ -283,34 +518,77 @@ impl Renderer {
                 }
                 LightKind::Point => {
                     let range = l.range.max(0.1);
-                    points.push(td::PointLight::new(
-                        &ctx,
-                        l.intensity,
-                        srgba(l.color),
-                        td_vec(a.transform.position),
-                        td::Attenuation { constant: 1.0, linear: 0.0, quadratic: 25.0 / (range * range) },
-                    ));
+                    halos.push((a.transform.position, Vec3::new(to_linear(l.color.r), to_linear(l.color.g), to_linear(l.color.b)) * l.intensity, range));
+                    let light = self.points.entry(a.id).or_insert_with(crate::shadow::PointLight::new);
+                    light.intensity = l.intensity;
+                    light.color = srgba(l.color);
+                    light.position = td_vec(a.transform.position);
+                    light.attenuation = td::vec3(1.0, 0.0, 25.0 / (range * range));
+                    if self.fast {
+                    } else if l.shadows && shadowed < 4 && !drawn.is_empty() {
+                        let p = a.transform.position;
+                        let reach = range * 1.5;
+                        let casters: Vec<&Object3d> = drawn
+                            .iter()
+                            .filter(|g| !g.material.is_transparent)
+                            .filter(move |g| {
+                                let bb = td::Geometry::aabb(&g.geometry);
+                                let (lo, hi) = (bb.min(), bb.max());
+                                let q = Vec3::new(p.x.clamp(lo.x, hi.x), p.y.clamp(lo.y, hi.y), p.z.clamp(lo.z, hi.z));
+                                let inside = q == p;
+                                !inside && q.distance(p) < reach
+                            })
+                            .copied()
+                            .collect();
+                        let size = (lighting.shadow_quality.resolution() / 3).max(256);
+                        let sig = {
+                            let mut h = FastHash(0x9e37_79b9);
+                            for v in [p.x, p.y, p.z, range, l.intensity] {
+                                h.mix(v.to_bits() as u64);
+                            }
+                            h.mix(size as u64);
+                            h.mix(self.geometry_rev);
+                            for g in &casters {
+                                let m = g.geometry.transformation();
+                                for c in [m.x, m.y, m.z, m.w] {
+                                    h.mix(((c.x.to_bits() as u64) << 32) | c.y.to_bits() as u64);
+                                    h.mix(((c.z.to_bits() as u64) << 32) | c.w.to_bits() as u64);
+                                }
+                            }
+                            h.0.max(1)
+                        };
+                        light.update_shadows(&ctx, size, range, sig, casters.iter().map(|g| &g.geometry as &dyn td::Geometry));
+                        shadowed += 1;
+                    } else {
+                        light.clear_shadows();
+                    }
+                    point_ids.push(a.id);
                 }
             }
         }
         self.suns.retain(|id, _| sun_ids.contains(id));
+        self.points.retain(|id, _| point_ids.contains(id));
         let sky = self.sky.as_ref().unwrap();
         let mut lights: Vec<&dyn td::Light> = vec![&sky.ambient];
         for id in &sun_ids {
             lights.push(&self.suns[id]);
         }
-        for p in &points {
-            lights.push(p);
+        for id in &point_ids {
+            lights.push(&self.points[id]);
         }
 
+        let split = !liquids.is_empty();
         let mut objects: Vec<&dyn td::Object> = vec![&sky.skybox];
-        objects.extend(drawn.iter().map(|g| *g as &dyn td::Object));
+        objects.extend(drawn.iter().filter(|g| !split || !g.material.is_transparent).map(|g| *g as &dyn td::Object));
+        let see_through: Vec<&dyn td::Object> = drawn.iter().filter(|g| split && g.material.is_transparent).map(|g| *g as &dyn td::Object).collect();
         if grid {
             objects.push(&self.grid);
         }
+        let eye_pos = { let p = mk(viewport).position(); Vec3::new(p.x, p.y, p.z) };
+        let inside = inside_tint(world, eye_pos, playing, eyes, hide);
         let c = s.sky_color;
-        if !lighting.post_processing {
-            let camera = cam.to_three_d(viewport);
+        if !lighting.post_processing || self.fast || self.quick {
+            let camera = mk(viewport);
             let scissor: td::ScissorBox = viewport.into();
             target.clear_partially(scissor, td::ClearState::color_and_depth(c.r, c.g, c.b, 1.0, 1.0));
             target.render_partially(scissor, &camera, objects, &lights);
@@ -322,25 +600,72 @@ impl Renderer {
             self.post = Some(crate::post::Post::new(&ctx, w, h, 4));
         }
         let post = self.post.as_mut().unwrap();
-        let mut camera = cam.to_three_d(td::Viewport::new_at_origo(w, h));
+        let mut camera = mk(td::Viewport::new_at_origo(w, h));
         camera.tone_mapping = td::ToneMapping::None;
         camera.color_mapping = td::ColorMapping::None;
+        {
+            use td::SquareMatrix;
+            let vp = camera.projection() * camera.view();
+            let casters = drawn.iter().filter(|g| !g.material.is_transparent).map(|g| &g.geometry as &dyn td::Geometry);
+            post.ambient_occlusion(&ctx, &camera, casters, &lighting, vp, vp.invert().unwrap_or(td::Mat4::identity()), eye_pos);
+        }
         let skyl = Vec3::new(to_linear(c.r), to_linear(c.g), to_linear(c.b));
         post.scene().clear(td::ClearState::color_and_depth(skyl.x, skyl.y, skyl.z, 1.0, 1.0));
         post.scene().render(&camera, objects, &lights);
         use td::SquareMatrix;
         let vp = camera.projection() * camera.view();
         let frame = crate::post::Frame {
+            view_proj: vp,
+            sky: skyl,
+            liquids,
             inv_view_proj: vp.invert().unwrap_or(td::Mat4::identity()),
-            cam_pos: cam.position,
+            cam_pos: eye_pos,
             fov: cam.fov,
             sun,
             horizon: sky_at(skyl, Vec3::new(1.0, 0.02, 0.0).normalize()),
+            inside,
+            time: self.start.elapsed().as_secs_f32(),
+            halos,
         };
+        if split {
+            post.liquid_pass(&camera, &lighting, &frame);
+            post.over_target().render(&camera, see_through, &lights);
+        }
         post.finish(&ctx, target, viewport, &camera, &lighting, &frame);
     }
 }
 
+
+fn inside_tint(world: &World, p: Vec3, playing: bool, eyes: Option<ActorId>, hide: Option<ActorId>) -> Option<crate::post::Inside> {
+    let mut best: Option<crate::post::Inside> = None;
+    for a in &world.actors {
+        let Some(m) = &a.mesh else { continue };
+        if m.inside_tint <= 0.0 || Some(a.id) == hide || Some(a.id) == eyes {
+            continue;
+        }
+        if playing && (a.hidden_in_game || a.rt.pending_destroy || a.is_template()) {
+            continue;
+        }
+        let inv = a.transform.matrix().inverse();
+        let l = inv.transform_point3(p);
+        let (inside, kind) = match (m.model.is_some(), m.shape) {
+            (false, Shape::Cylinder) => (l.x * l.x + l.z * l.z <= 0.25 && l.y.abs() <= 0.5, 1),
+            (false, Shape::Sphere) => (l.length() <= 0.5, 2),
+            (false, Shape::Capsule) => (Vec3::new(l.x, (l.y.abs() - 0.5).max(0.0), l.z).length() <= 0.5, 0),
+            _ => (l.abs().max_element() <= 0.5, 0),
+        };
+        if inside && best.as_ref().is_none_or(|b| m.inside_tint > b.amount) {
+            let c = m.color;
+            best = Some(crate::post::Inside {
+                color: Vec3::new(to_linear(c.r), to_linear(c.g), to_linear(c.b)),
+                amount: m.inside_tint.min(1.0),
+                inv,
+                shape: kind,
+            });
+        }
+    }
+    best
+}
 
 fn to_linear(c: f32) -> f32 {
     c.clamp(0.0, 1.0).powf(2.2)
@@ -638,7 +963,15 @@ fn grid_mesh(half_count: i32, spacing: f32) -> td::CpuMesh {
 
 
 fn set_material(m: &mut td::PhysicalMaterial, mesh: &MeshComponent, tint: Color, tex: Option<&GpuTexture>) {
+    let opacity = if mesh.liquid > 0.0 { mesh.opacity.min(0.35) } else { mesh.opacity }.clamp(0.0, 1.0);
     m.albedo = srgba(tint);
+    m.is_transparent = opacity < 0.999;
+    if m.is_transparent {
+        m.albedo.a = (opacity * 255.0).round() as u8;
+        m.render_states = td::RenderStates { write_mask: td::WriteMask::COLOR, blend: td::Blend::TRANSPARENCY, cull: td::Cull::None, ..Default::default() };
+    } else {
+        m.render_states = td::RenderStates::default();
+    }
     m.metallic = mesh.metallic.clamp(0.0, 1.0);
     m.roughness = mesh.roughness.clamp(0.02, 1.0);
     m.emissive = srgba(tint.scaled(mesh.glow.clamp(0.0, 1.0)));
@@ -650,11 +983,12 @@ fn set_material(m: &mut td::PhysicalMaterial, mesh: &MeshComponent, tint: Color,
     let Some(t) = tex else { return };
     m.albedo_texture = t.color.clone();
     m.normal_texture = t.normal.clone();
-    m.normal_scale = 1.0;
+    let strength = mesh.texture_strength.clamp(0.0, 1.0);
+    m.normal_scale = strength;
     m.metallic_roughness_texture = t.orm.clone();
     if t.has_occlusion {
         m.occlusion_texture = t.orm.clone();
-        m.occlusion_strength = 1.0;
+        m.occlusion_strength = strength;
     }
     if t.has_metallic {
         m.metallic = 1.0;
@@ -669,10 +1003,19 @@ fn set_material(m: &mut td::PhysicalMaterial, mesh: &MeshComponent, tint: Color,
     }
 }
 
-fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> Vec<(Option<String>, Color, Vec<usize>)> {
-    let mut groups: Vec<(Option<String>, Color, Vec<usize>)> = Vec::new();
+fn texture_overridden(model: &crate::model::Model, mesh: &MeshComponent) -> bool {
+    mesh.texture.as_ref().is_some_and(|t| !t.trim().is_empty())
+        && model.faces.first().is_some_and(|first| first.texture.is_some() && model.faces.iter().all(|f| f.texture == first.texture))
+}
+
+type ModelGroups = Vec<(Option<String>, Color, Vec<usize>)>;
+
+fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> ModelGroups {
+    let mut groups: ModelGroups = Vec::new();
+    let overridden = texture_overridden(model, mesh);
     for (i, f) in model.faces.iter().enumerate() {
-        let tex = f.texture.clone().or_else(|| mesh.texture.clone()).filter(|t| !t.trim().is_empty());
+        let own = if overridden { None } else { f.texture.clone() };
+        let tex = own.or_else(|| mesh.texture.clone()).filter(|t| !t.trim().is_empty());
         let tint = f.color.unwrap_or(mesh.color);
         match groups.iter_mut().find(|g| g.0 == tex && g.1 == tint) {
             Some(g) => g.2.push(i),
@@ -682,17 +1025,61 @@ fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> Vec<(Optio
     groups
 }
 
+struct FastHash(u64);
+
+impl FastHash {
+    fn mix(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for FastHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut chunks = bytes.chunks_exact(8);
+        for c in &mut chunks {
+            self.mix(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut b = [0u8; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            self.mix(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.mix(i as u64);
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.mix(i as u64);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
 fn model_hash(model: &crate::model::Model, mesh: &MeshComponent, uv_scale: Vec3) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = FastHash(0);
     for p in &model.points {
-        p.to_array().map(f32::to_bits).hash(&mut h);
+        h.mix(((p.x.to_bits() as u64) << 32) | p.y.to_bits() as u64);
+        h.mix(p.z.to_bits() as u64);
     }
     for f in &model.faces {
         f.v.hash(&mut h);
         f.texture.hash(&mut h);
         f.color.map(|c| c.to_u8()).hash(&mut h);
         f.uv_offset.map(|o| (o * 1000.0).round().as_ivec2().to_array()).hash(&mut h);
+        if let Some(u) = &f.uv {
+            for p in u {
+                h.mix(((p.x.to_bits() as u64) << 32) | p.y.to_bits() as u64);
+            }
+        }
     }
     model.smooth.to_bits().hash(&mut h);
     mesh.texture.hash(&mut h);
@@ -702,7 +1089,7 @@ fn model_hash(model: &crate::model::Model, mesh: &MeshComponent, uv_scale: Vec3)
     h.finish()
 }
 
-fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offset: Vec2) -> td::CpuMesh {
+fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offset: Vec2, own_uv: bool) -> td::CpuMesh {
     let mut m = MeshBuilder::default();
     let face_normals: Vec<Vec3> = (0..model.faces.len()).map(|f| model.face_normal(f)).collect();
     let around = if model.smooth > 0.0 { model.faces_around_points() } else { Vec::new() };
@@ -724,11 +1111,13 @@ fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offs
             };
             flat + off
         };
-        for tri in model.triangles(f) {
-            let idx = tri.map(|i| {
-                let p = model.points[i as usize];
-                let normal = v.iter().position(|q| *q == i).and_then(|k| corner.get(k).copied()).unwrap_or(n);
-                m.vert_uv(p, normal, uv(p), [Ax::X, Ax::X])
+        let own = model.faces[f].uv.as_ref().filter(|u| own_uv && u.len() == v.len());
+        for k in 1..v.len().saturating_sub(1) {
+            let idx = [0, k, k + 1].map(|c| {
+                let p = model.points[v[c] as usize];
+                let normal = corner.get(c).copied().unwrap_or(n);
+                let t = own.map(|u| u[c] + off).unwrap_or_else(|| uv(p));
+                m.vert_uv(p, normal, t, [Ax::X, Ax::X])
             });
             m.tri(idx[0], idx[1], idx[2]);
         }
@@ -766,12 +1155,47 @@ mod uv_offset_tests {
         let mut model = crate::model::Model::from_shape(Shape::Cube);
         model.faces[0].uv_offset = Some(Vec2::new(0.5, 0.0));
         let all: Vec<usize> = (0..model.faces.len()).collect();
-        let base = model_mesh(&model, &all, Vec3::ONE, Vec2::ZERO).uvs.unwrap();
-        let moved = model_mesh(&model, &all, Vec3::ONE, Vec2::new(0.0, 0.1)).uvs.unwrap();
+        let base = model_mesh(&model, &all, Vec3::ONE, Vec2::ZERO, true).uvs.unwrap();
+        let moved = model_mesh(&model, &all, Vec3::ONE, Vec2::new(0.0, 0.1), true).uvs.unwrap();
         let n0 = model.triangles(0).count() * 3;
         for (i, (a, b)) in base.iter().zip(moved.iter()).enumerate() {
             let expect = if i < n0 { 0.0 } else { 0.1 };
             assert!((b.y - a.y - expect).abs() < 1e-5, "vertex {i}");
         }
     }
+}
+
+fn eye_bar_mesh() -> td::CpuMesh {
+    let (y0, y1, ri, ro, half) = (0.18f32, 0.36f32, 0.46f32, 0.535f32, 0.95f32);
+    let steps = 14;
+    let dir = |t: f32| {
+        let a = -half + 2.0 * half * t;
+        Vec3::new(a.sin(), 0.0, -a.cos())
+    };
+    let mut m = MeshBuilder::default();
+    for i in 0..steps {
+        let (d0, d1) = (dir(i as f32 / steps as f32), dir((i + 1) as f32 / steps as f32));
+        let a = m.vert(d0 * ro + Vec3::Y * y0, d0);
+        let b = m.vert(d1 * ro + Vec3::Y * y0, d1);
+        let c = m.vert(d1 * ro + Vec3::Y * y1, d1);
+        let d = m.vert(d0 * ro + Vec3::Y * y1, d0);
+        m.quad([a, b, c, d], (d0 + d1) * 0.5);
+        for (y, n) in [(y1, Vec3::Y), (y0, Vec3::NEG_Y)] {
+            let a = m.vert(d0 * ri + Vec3::Y * y, n);
+            let b = m.vert(d1 * ri + Vec3::Y * y, n);
+            let c = m.vert(d1 * ro + Vec3::Y * y, n);
+            let d = m.vert(d0 * ro + Vec3::Y * y, n);
+            m.quad([a, b, c, d], n);
+        }
+    }
+    for (t, side) in [(0.0f32, -1.0f32), (1.0, 1.0)] {
+        let d = dir(t);
+        let n = Vec3::new(-d.z, 0.0, d.x) * side;
+        let a = m.vert(d * ri + Vec3::Y * y0, n);
+        let b = m.vert(d * ro + Vec3::Y * y0, n);
+        let c = m.vert(d * ro + Vec3::Y * y1, n);
+        let e = m.vert(d * ri + Vec3::Y * y1, n);
+        m.quad([a, b, c, e], n);
+    }
+    m.build().mesh
 }

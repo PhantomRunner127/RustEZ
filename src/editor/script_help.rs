@@ -140,6 +140,7 @@ set_color(1, 0, 0);                            // red"#,
             Api("is_animation_playing(), is_animation_playing(id, \"Jump\")", "Is a clip (or that clip) still playing? Clips without Loop stop at their end."),
             Api("animation_name(), animation_time()", "The current clip and how many seconds into it."),
             Api("set_bone_rotation(\"Arm\", vec3(0, 0, 45)), bone_rotation(\"Arm\")", "Pose one bone of a rigged mesh yourself (degrees from its rest pose). A playing clip that keys the same bone overrides it."),
+            Api("bone_position(\"Hand.R\"), bone_position(id, \"Hand.L\")", "Where the tip of a bone is in the world right now (follows animation and VR takes). Without a rig, or if the bone isn't found, it gives the actor's position."),
             Api("set_bone_offset(\"Hips\", vec3(0, -0.2, 0)), set_bone_offset(id, \"Hips\", x, y, z), bone_offset(\"Hips\")", "Move one bone away from its rest place; its children and the mesh around it follow. Measured in its parent bone's space, before the actor's scale."),
             Code(
                 r#"fn tick(dt) {

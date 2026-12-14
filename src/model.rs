@@ -21,14 +21,16 @@ pub struct Face {
     pub color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv_offset: Option<Vec2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<Vec<Vec2>>,
 }
 
 impl Face {
     pub fn new(v: Vec<u32>) -> Self {
-        Face { v, texture: None, color: None, uv_offset: None }
+        Face { v, texture: None, color: None, uv_offset: None, uv: None }
     }
     fn with(&self, v: Vec<u32>) -> Face {
-        Face { v, texture: self.texture.clone(), color: self.color, uv_offset: self.uv_offset }
+        Face { v, texture: self.texture.clone(), color: self.color, uv_offset: self.uv_offset, uv: None }
     }
     fn edges(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         (0..self.v.len()).map(|i| (self.v[i], self.v[(i + 1) % self.v.len()]))
@@ -380,6 +382,9 @@ impl Model {
         for f in faces {
             if let Some(face) = self.faces.get_mut(*f) {
                 face.v.reverse();
+                if let Some(uv) = face.uv.as_mut() {
+                    uv.reverse();
+                }
             }
         }
     }

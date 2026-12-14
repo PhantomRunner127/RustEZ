@@ -96,6 +96,8 @@ pub struct Lighting {
     pub shadow_quality: ShadowQuality,
     pub sun_in_sky: bool,
     pub vignette: f32,
+    pub bounce_light: f32,
+    pub light_halos: f32,
 }
 
 impl Default for Lighting {
@@ -114,6 +116,8 @@ impl Default for Lighting {
             shadow_quality: ShadowQuality::High,
             sun_in_sky: true,
             vignette: 0.2,
+            bounce_light: 0.6,
+            light_halos: 0.3,
         }
     }
 }

@@ -6,6 +6,7 @@ pub const TEXTURE_DIR: &str = "Textures";
 pub const MODEL_DIR: &str = "Models";
 pub const SCRIPT_DIR: &str = "Scripts";
 pub const SOUND_DIR: &str = "Sounds";
+pub const LAST_LEVEL_FILE: &str = "last_level.txt";
 
 pub fn root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -25,6 +26,16 @@ pub fn root() -> PathBuf {
         }
     }
     exe_dir
+}
+
+pub fn last_level() -> Option<String> {
+    let s = std::fs::read_to_string(LAST_LEVEL_FILE).ok()?;
+    let s = s.trim();
+    (!s.is_empty() && Path::new(s).is_file()).then(|| s.to_string())
+}
+
+pub fn remember_level(path: &str) {
+    let _ = std::fs::write(LAST_LEVEL_FILE, path);
 }
 
 fn is_content_root(dir: &Path) -> bool {

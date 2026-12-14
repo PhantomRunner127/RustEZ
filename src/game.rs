@@ -232,8 +232,10 @@ impl Game {
             world.view_yaw = world.editor_camera.yaw;
             return;
         };
-        let (id, mode, start_yaw) = (a.id, a.camera.as_ref().unwrap().mode, a.transform.rotation.y);
-        let turn = if input.captured {
+        let (id, mode, start_yaw, locked) = (a.id, a.camera.as_ref().unwrap().mode, a.transform.rotation.y, a.camera.as_ref().unwrap().locked);
+        let turn = if locked {
+            Vec2::ZERO
+        } else if input.captured {
             input.look * 0.12
         } else if input.mouse_down(MouseButton::Right) {
             input.mouse_delta * 0.3
@@ -245,6 +247,12 @@ impl Game {
             Some(o) if o.owner == id => self.orbit.as_mut().unwrap(),
             _ => self.orbit.insert(Orbit { owner: id, yaw: start_yaw, pitch: start_pitch, zoom: 1.0 }),
         };
+        if locked {
+            orbit.yaw = start_yaw;
+            if mode == CameraMode::Attached {
+                orbit.pitch = start_pitch;
+            }
+        }
         if mode == CameraMode::Attached {
             orbit.yaw -= turn.x;
             orbit.pitch = (orbit.pitch - turn.y).clamp(-85.0, 85.0);
@@ -257,7 +265,9 @@ impl Game {
         }
         orbit.yaw -= turn.x;
         orbit.pitch = (orbit.pitch - turn.y).clamp(-75.0, 40.0);
-        orbit.zoom = (orbit.zoom * (1.0 - input.scroll * 0.002)).clamp(0.3, 3.0);
+        if !locked {
+            orbit.zoom = (orbit.zoom * (1.0 - input.scroll * 0.002)).clamp(0.3, 3.0);
+        }
         world.view_yaw = orbit.yaw;
     }
 
@@ -289,7 +299,7 @@ impl Game {
                 let crouch = eye_above_feet(a) * cam.head_bob.crouch_drop * rt.crouch;
                 let offset = right * rt.view_bob.x + Vec3::Y * (rt.view_bob.y - crouch - rt.land_dip);
                 let nod = (rt.view_bob.y - rt.land_dip) * 12.0;
-                ViewCamera { position: eye_position(a) + offset, yaw, pitch: (pitch + nod).clamp(-89.0, 89.0), fov: cam.fov }
+                ViewCamera { position: eye_position(a) + offset, yaw, pitch: (pitch + nod + head_pitch(a)).clamp(-89.0, 89.0), fov: cam.fov }
             }
             CameraMode::ThirdPerson => {
                 let o = self.orbit.filter(|o| o.owner == a.id).unwrap_or(Orbit {
@@ -304,6 +314,14 @@ impl Game {
             }
         }
     }
+}
+
+fn head_pitch(a: &Actor) -> f32 {
+    if !a.rt.anim.playing {
+        return 0.0;
+    }
+    let Some(rig) = a.mesh.as_ref().and_then(|m| m.model.as_ref()).and_then(|m| m.rig.as_ref()) else { return 0.0 };
+    rig.find(crate::vr::HEAD).map_or(0.0, |i| rig.bones[i].pose.x)
 }
 
 pub fn eye_position(a: &Actor) -> Vec3 {

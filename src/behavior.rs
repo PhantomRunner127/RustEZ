@@ -101,6 +101,8 @@ impl Behavior {
 pub(crate) fn tick(b: &Behavior, id: ActorId, world: &mut World, input: &Input, reg: &Registry, dt: f32) {
     let view_yaw = world.view_yaw;
     let player_pos = world.player().and_then(|p| world.position(p));
+    let cam_locked = |a: &Actor| a.camera.as_ref().is_some_and(|c| c.locked);
+    let view_locked = crate::game::Game::camera_actor(world).is_some_and(cam_locked) || world.get(id).is_some_and(cam_locked);
     let Some(actor) = world.get_mut(id) else { return };
     let age = actor.rt.age;
     let origin = actor.rt.origin;
@@ -124,11 +126,11 @@ pub(crate) fn tick(b: &Behavior, id: ActorId, world: &mut World, input: &Input, 
         Behavior::PlayerMovement { speed, jump, sprint, crouch } => {
             let fwd = forward_from(view_yaw, 0.0);
             let right = Vec3::new(-fwd.z, 0.0, fwd.x);
-            let mut dir = fwd * input.axis("MoveBack", "MoveForward") + right * input.axis("MoveLeft", "MoveRight");
+            let mut dir = if view_locked { Vec3::ZERO } else { fwd * input.axis("MoveBack", "MoveForward") + right * input.axis("MoveLeft", "MoveRight") };
             if dir.length_squared() > 1.0 {
                 dir = dir.normalize();
             }
-            let crouching = input.ctrl || input.key_down(crate::input::Key::C);
+            let crouching = !view_locked && (input.ctrl || input.key_down(crate::input::Key::C));
             let sprinting = input.shift && !crouching && dir.length_squared() > 0.01;
             let ease = (dt * 10.0).min(1.0);
             actor.rt.crouch += ((crouching as u8 as f32) - actor.rt.crouch) * ease;
@@ -143,7 +145,7 @@ pub(crate) fn tick(b: &Behavior, id: ActorId, world: &mut World, input: &Input, 
                 let k = (dt * 15.0 * control).min(1.0);
                 p.velocity.x += (target.x - p.velocity.x) * k;
                 p.velocity.z += (target.z - p.velocity.z) * k;
-                if grounded && input.action_pressed("Jump") {
+                if grounded && !view_locked && input.action_pressed("Jump") {
                     p.velocity.y = *jump;
                 }
                 moving = p.velocity;

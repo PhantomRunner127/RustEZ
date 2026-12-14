@@ -6,6 +6,10 @@ fn is_zero_vec(v: &Vec3) -> bool {
     *v == Vec3::ZERO
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bone {
@@ -17,11 +21,13 @@ pub struct Bone {
     pub pose: Vec3,
     #[serde(skip_serializing_if = "is_zero_vec")]
     pub offset: Vec3,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub reach: f32,
 }
 
 impl Default for Bone {
     fn default() -> Self {
-        Bone { name: "Bone".into(), parent: None, head: Vec3::ZERO, tail: Vec3::new(0.0, 0.5, 0.0), pose: Vec3::ZERO, offset: Vec3::ZERO }
+        Bone { name: "Bone".into(), parent: None, head: Vec3::ZERO, tail: Vec3::new(0.0, 0.5, 0.0), pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 }
     }
 }
 
@@ -81,7 +87,7 @@ impl Rig {
             None => (Vec3::ZERO, Vec3::new(0.0, 0.5, 0.0)),
         };
         let name = self.unique_name("Bone");
-        self.bones.push(Bone { name, parent, head, tail: head + dir, pose: Vec3::ZERO, offset: Vec3::ZERO });
+        self.bones.push(Bone { name, parent, head, tail: head + dir, pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 });
         self.bones.len() - 1
     }
 
@@ -163,8 +169,17 @@ impl Rig {
         points
             .iter()
             .map(|&p| {
-                let mut ds: Vec<(usize, f32)> =
+                let all: Vec<(usize, f32)> =
                     self.bones.iter().enumerate().map(|(i, b)| (i, segment_distance(p, b.head, b.tail))).collect();
+                let grab = all
+                    .iter()
+                    .filter(|(i, d)| self.bones[*i].reach > 0.0 && *d <= self.bones[*i].reach)
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some(&(i, _)) = grab {
+                    return vec![(i, 1.0)];
+                }
+                let soft = all.iter().any(|(i, _)| self.bones[*i].reach <= 0.0);
+                let mut ds: Vec<(usize, f32)> = all.into_iter().filter(|(i, _)| !soft || self.bones[*i].reach <= 0.0).collect();
                 ds.sort_by(|a, b| a.1.total_cmp(&b.1));
                 ds.truncate(MAX_INFLUENCES);
                 let near = ds.first().map_or(0.0, |d| d.1);

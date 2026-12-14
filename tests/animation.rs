@@ -11,7 +11,7 @@ fn close(a: Vec3, b: Vec3) -> bool {
 }
 
 fn keys() -> Vec<Key> {
-    vec![Key { t: 0.0, v: Vec3::ZERO }, Key { t: 1.0, v: Vec3::new(10.0, 0.0, 0.0) }]
+    vec![Key { t: 0.0, v: Vec3::ZERO, ease: None }, Key { t: 1.0, v: Vec3::new(10.0, 0.0, 0.0), ease: None }]
 }
 
 #[test]
@@ -54,8 +54,8 @@ fn set_key_replaces_a_key_at_the_same_time_and_keeps_order() {
 fn arm() -> Model {
     let mut m = Model::cuboid(Vec3::new(0.1, 1.0, 0.1));
     let mut rig = Rig::default();
-    rig.bones.push(Bone { name: "Lower".into(), parent: None, head: Vec3::new(0.0, -1.0, 0.0), tail: Vec3::ZERO, pose: Vec3::ZERO, offset: Vec3::ZERO });
-    rig.bones.push(Bone { name: "Upper".into(), parent: Some(0), head: Vec3::ZERO, tail: Vec3::new(0.0, 1.0, 0.0), pose: Vec3::ZERO, offset: Vec3::ZERO });
+    rig.bones.push(Bone { name: "Lower".into(), parent: None, head: Vec3::new(0.0, -1.0, 0.0), tail: Vec3::ZERO, pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 });
+    rig.bones.push(Bone { name: "Upper".into(), parent: Some(0), head: Vec3::ZERO, tail: Vec3::new(0.0, 1.0, 0.0), pose: Vec3::ZERO, offset: Vec3::ZERO, reach: 0.0 });
     m.rig = Some(rig);
     m
 }
@@ -285,4 +285,73 @@ fn begin_play() {
     let a = w.get(id).unwrap();
     assert_eq!(a.vars.get("ux"), Some(&1.0));
     assert!(close(anim::read(a, &Channel::BoneOffset("Lower".into())).unwrap(), Vec3::new(2.0, 0.0, 0.0)));
+}
+
+#[test]
+fn vr_take_turns_head_and_hands_into_a_linear_clip_on_a_rigged_player() {
+    use rustez::vr::{self, Options, Pose, Sample};
+    let mut a = Actor::cube("Player");
+    a.transform.position = Vec3::new(5.0, 1.0, 0.0);
+    let opt = Options::default();
+    vr::ensure_rig(&mut a, &opt).unwrap();
+    assert!(vr::has_rig(&a, &opt));
+    let turn = Quat::from_rotation_y(90f32.to_radians());
+    let head0 = Pose::new(Vec3::new(2.0, 1.7, 3.0), Quat::IDENTITY);
+    let head1 = Pose::new(Vec3::new(2.0, 1.7, 2.0), turn);
+    let hand1 = Pose::new(head1.pos + turn * Vec3::new(0.0, -0.4, -0.5), turn);
+    let samples = vec![
+        Sample { t: 10.0, head: head0, left: Pose::default(), right: Pose::default() },
+        Sample { t: 11.0, head: head1, left: hand1, right: Pose::default() },
+    ];
+    let clip = vr::build_clip(&a, "Take", &samples, &opt);
+    assert_eq!(clip.interp, Interp::Linear);
+    assert!(!clip.looping);
+    assert!((clip.length - 1.0).abs() < 1e-4);
+    let end = clip.sample(1.0);
+    let get = |c: Channel| end.iter().find(|(ch, _)| *ch == c).map(|(_, v)| *v).unwrap();
+    assert!(close(get(Channel::Position), Vec3::new(5.0, 1.0, -1.0)));
+    assert!((get(Channel::Rotation).y - 90.0).abs() < 1e-2);
+    let rig = a.mesh.as_ref().unwrap().model.as_ref().unwrap().rig.clone().unwrap();
+    let head = &rig.bones[rig.find(vr::HEAD).unwrap()];
+    let hand = &rig.bones[rig.find(vr::HAND_L).unwrap()];
+    let eye = head.head.lerp(head.tail, 0.5);
+    assert!(close(hand.head + get(Channel::BoneOffset(vr::HAND_L.into())), eye + Vec3::new(0.0, -0.4, -0.5)));
+    assert!(close(get(Channel::Bone(vr::HAND_L.into())), Vec3::ZERO));
+}
+
+#[test]
+fn rigid_hand_bones_move_only_their_hand_block() {
+    use rustez::vr::{self, Options};
+    let mut a = Actor::cube("Player");
+    vr::ensure_rig(&mut a, &Options::default()).unwrap();
+    let model = a.mesh.as_ref().unwrap().model.clone().unwrap();
+    let mut rig = model.rig.clone().unwrap();
+    let i = rig.find(vr::HAND_L).unwrap();
+    rig.bones[i].offset = Vec3::new(0.0, 1.0, 0.0);
+    let posed = rig.skin(&model.points);
+    let mut moved = 0;
+    for (p, q) in model.points.iter().zip(&posed) {
+        if close(*q, *p + Vec3::Y) {
+            moved += 1;
+        } else {
+            assert!(close(*q, *p));
+        }
+    }
+    assert!(moved >= 8);
+}
+
+#[test]
+fn reducing_keys_keeps_the_shape_of_a_take() {
+    let keys: Vec<Key> = (0..=60).map(|i| {
+        let t = i as f32 / 60.0;
+        Key { t, v: Vec3::new(t * 2.0, if t > 0.5 { 1.0 } else { 0.0 }, 0.0), ease: None }
+    }).collect();
+    let out = rustez::vr::reduce_keys(&keys, 0.01);
+    assert!(out.len() < 8);
+    assert_eq!(out.first(), keys.first());
+    assert_eq!(out.last(), keys.last());
+    for k in &keys {
+        let v = sample_keys(&out, k.t, Interp::Linear, None).unwrap();
+        assert!((v - k.v).abs().max_element() <= 0.01 + 1e-4);
+    }
 }

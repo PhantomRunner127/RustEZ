@@ -223,6 +223,13 @@ fn actor<R: Default>(i: INT, f: impl FnOnce(&Actor) -> R) -> R {
     with(|c| c.world.get(id(i)).map(f).unwrap_or_default())
 }
 
+fn bone_tip(a: &Actor, name: &str) -> Vec3 {
+    let Some(rig) = a.mesh.as_ref().and_then(|m| m.model.as_ref()).and_then(|m| m.rig.as_ref()) else { return a.transform.position };
+    let Some(i) = rig.find(name) else { return a.transform.position };
+    let mats = rig.matrices();
+    (a.transform.matrix() * mats[i]).transform_point3(rig.bones[i].tail)
+}
+
 fn actor_mut(i: INT, f: impl FnOnce(&mut Actor)) {
     with(|c| {
         if let Some(a) = c.world.get_mut(id(i)) {
@@ -425,7 +432,9 @@ fn make_engine() -> Engine {
         .register_fn("bone_offset", |b: &str| actor(me(), |a| crate::anim::read(a, &crate::anim::Channel::BoneOffset(b.to_string())).unwrap_or_default()))
         .register_fn("bone_offset", |i: INT, b: &str| actor(i, |a| crate::anim::read(a, &crate::anim::Channel::BoneOffset(b.to_string())).unwrap_or_default()))
         .register_fn("bone_rotation", |b: &str| actor(me(), |a| crate::anim::read(a, &crate::anim::Channel::Bone(b.to_string())).unwrap_or_default()))
-        .register_fn("bone_rotation", |i: INT, b: &str| actor(i, |a| crate::anim::read(a, &crate::anim::Channel::Bone(b.to_string())).unwrap_or_default()));
+        .register_fn("bone_rotation", |i: INT, b: &str| actor(i, |a| crate::anim::read(a, &crate::anim::Channel::Bone(b.to_string())).unwrap_or_default()))
+        .register_fn("bone_position", |b: &str| actor(me(), |a| bone_tip(a, b)))
+        .register_fn("bone_position", |i: INT, b: &str| actor(i, |a| bone_tip(a, b)));
 
     fn ui_mut(i: INT, f: impl FnOnce(&mut crate::ui_actor::UiComponent)) {
         actor_mut(i, |a| {

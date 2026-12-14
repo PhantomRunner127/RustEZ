@@ -126,6 +126,11 @@ impl RustEZ {
         }
         crate::paths::enter_root();
         crate::paths::enter_root();
+        if args.get(1).is_none_or(|a| !a.ends_with(".ron")) {
+            if let Some(last) = crate::paths::last_level() {
+                self.level_path = Some(last.into());
+            }
+        }
         if let Some(p) = &self.level_path {
             self.level_path = Some(crate::paths::relative(p).into());
         }
@@ -146,7 +151,12 @@ impl RustEZ {
         let context = window.context();
         let mut gui = td::GUI::new(&context);
         let mut renderer = Renderer::new(&context);
+        let mut remembered = String::new();
         window.run(move |frame| {
+            if editor.level_path != remembered && std::path::Path::new(&editor.level_path).is_file() {
+                crate::paths::remember_level(&editor.level_path);
+                remembered = editor.level_path.clone();
+            }
             editor.files_hovering = frame.files_hovering;
             if !frame.dropped.is_empty() {
                 editor.import_files(frame.dropped);
@@ -170,7 +180,9 @@ impl RustEZ {
             screen.clear(td::ClearState::color_and_depth(0.08, 0.08, 0.09, 1.0, 1.0));
             let viewport = physical_viewport(editor.view_rect, &fi);
             let cam = editor.view_camera();
+            renderer.quick = editor.headset_active();
             renderer.render(&screen, viewport, &cam, &editor.world, editor.playing(), !editor.playing());
+            editor.headset_frame(&mut renderer, &context);
             if std::mem::take(&mut editor.reload_textures) {
                 renderer.reload_textures();
                 editor.world.log("Reloaded textures");
