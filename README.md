@@ -29,3 +29,9 @@ All your stuff (levels, textures, models, scripts, sounds) gets saved in `%APPDA
 ## [ ! DISCLAIMER ! ]
 1. AI was used as an assisting tool for stuff like documentation and bugfixes. But to be clear this was made to stop vibe coding of games and promote real human creativity.
 2. This is VERY beta still so if there's bugs please report them here: **[Issues](../../issues)**
+
+
+## Screenshots
+<img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/becf18ef-20dd-43e7-9f89-35fee8509cab" />
+<img width="1280" height="720" alt="image" src="https://github.com/user-attachments/assets/e8daada8-b265-4b99-aa01-6874ef59e881" />
+
