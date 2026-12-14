@@ -45,12 +45,14 @@ pub struct Model {
     pub smooth: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig: Option<crate::rig::Rig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<crate::anim::Clip>,
 }
 
 impl Model {
     pub fn posed(&self) -> Option<Model> {
         let rig = self.rig.as_ref().filter(|r| !r.hold && r.is_posed())?;
-        Some(Model { points: rig.skin(&self.points), faces: self.faces.clone(), smooth: self.smooth, rig: None })
+        Some(Model { points: rig.skin(&self.points), faces: self.faces.clone(), smooth: self.smooth, rig: None, clips: Vec::new() })
     }
 
     pub fn from_shape(shape: Shape) -> Model {
@@ -71,6 +73,7 @@ impl Model {
                 faces: vec![Face::new(vec![0, 1, 2, 3])],
                 rig: None,
                 smooth: 0.0,
+                clips: Vec::new(),
             },
             Shape::Cylinder => Model::lathe(&[(0.5, -0.5), (0.5, 0.5)], segs, true, true),
             Shape::Cone => Model::lathe(&[(0.5, -0.5), (0.0, 0.5)], segs, true, false),
@@ -136,7 +139,7 @@ impl Model {
             .map(|k| Vec3::new(if k & 1 == 0 { -h.x } else { h.x }, if k & 2 == 0 { -h.y } else { h.y }, if k & 4 == 0 { -h.z } else { h.z }))
             .collect();
         let quads = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
-        Model { points, faces: quads.iter().map(|q| Face::new(q.to_vec())).collect(), smooth: 0.0, rig: None }
+        Model { points, faces: quads.iter().map(|q| Face::new(q.to_vec())).collect(), smooth: 0.0, rig: None, clips: Vec::new() }
     }
 
     fn lathe(profile: &[(f32, f32)], segs: u32, bottom_cap: bool, top_cap: bool) -> Model {

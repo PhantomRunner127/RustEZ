@@ -2073,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "rustez"
-version = "0.0.6-beta"
+version = "0.0.7-beta"
 dependencies = [
  "arboard",
  "discord-rich-presence",

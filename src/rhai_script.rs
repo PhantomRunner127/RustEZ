@@ -410,6 +410,8 @@ fn make_engine() -> Engine {
     e.register_fn("play_animation", |n: &str| play_anim(me(), n, None))
         .register_fn("play_animation", |i: INT, n: &str| play_anim(i, n, None))
         .register_fn("play_animation", |i: INT, n: &str, fade: Dynamic| play_anim(i, n, Some(num(&fade))))
+        .register_fn("transition_animation", |n: &str, secs: Dynamic| play_anim(me(), n, Some(num(&secs))))
+        .register_fn("transition_animation", |i: INT, n: &str, secs: Dynamic| play_anim(i, n, Some(num(&secs))))
         .register_fn("stop_animation", || actor_mut(me(), crate::anim::stop))
         .register_fn("stop_animation", |i: INT| actor_mut(i, crate::anim::stop))
         .register_fn("set_animation_speed", |s: Dynamic| actor_mut(me(), |a| if let Some(c) = a.animation.as_mut() { c.speed = num(&s) }))
@@ -573,7 +575,20 @@ fn make_engine() -> Engine {
             }
         })
     }
+    fn sound_at(path: &str, at: Vec3, volume: f32, pitch: f32, range: f32) -> INT {
+        match crate::audio::play_at(path, at, volume, pitch, range) {
+            Ok(id) => id as INT,
+            Err(e) => {
+                with(|c| c.world.print(e));
+                -1
+            }
+        }
+    }
     e.register_fn("play_sound", |p: &str| sound(p, 1.0, 1.0))
+        .register_fn("play_sound_at", |p: &str, at: Vec3| sound_at(p, at, 1.0, 1.0, 20.0))
+        .register_fn("play_sound_at", |p: &str, at: Vec3, v: Dynamic| sound_at(p, at, num(&v), 1.0, 20.0))
+        .register_fn("play_sound_at", |p: &str, at: Vec3, v: Dynamic, range: Dynamic| sound_at(p, at, num(&v), 1.0, num(&range)))
+        .register_fn("play_sound_at", |p: &str, at: Vec3, v: Dynamic, range: Dynamic, pitch: Dynamic| sound_at(p, at, num(&v), num(&pitch), num(&range)))
         .register_fn("play_sound", |p: &str, v: Dynamic| sound(p, num(&v), 1.0))
         .register_fn("play_sound", |p: &str, v: Dynamic, pitch: Dynamic| sound(p, num(&v), num(&pitch)))
         .register_fn("stop_sound", |s: INT| crate::audio::stop(s.max(0) as u64, 0.0))

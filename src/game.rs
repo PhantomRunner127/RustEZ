@@ -176,6 +176,7 @@ impl Game {
     fn update_audio(&mut self, world: &World, dt: f32) {
         crate::audio::update(dt);
         let ear = self.camera(world).position;
+        crate::audio::set_listener(ear);
         for a in &world.actors {
             if let Some(c) = a.audio.as_ref().filter(|c| c.range > 0.0) {
                 crate::audio::set_actor_distance(a.id, c.falloff(a.transform.position.distance(ear)));

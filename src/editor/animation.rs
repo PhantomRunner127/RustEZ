@@ -2,12 +2,22 @@ use three_d::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, 
 use three_d::egui::PointerButton as MouseButton;
 
 use super::details::{grid, section, vec3_row};
-use super::viewport::{dist_to_ring, dist_to_segment, draw_gizmo, euler_near, gizmo_at, Projector, SELECT};
+use super::viewport::{dist_to_ring, dist_to_segment, draw_gizmo, euler_near, gizmo_at, ring_hit, ring_turn, Projector, SELECT};
 use super::{Editor, GizmoMode};
 use crate::actor::*;
 use crate::anim::{self, Channel, Clip, Interp};
 use crate::math::*;
 use crate::rig::Rig;
+
+#[derive(Clone, Debug)]
+struct DragBone {
+    bone: usize,
+    start_pose: Vec3,
+    start_tail: Vec3,
+    start_offset: Vec3,
+    parent: Quat,
+    frame: Quat,
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct PoseDrag {
@@ -16,14 +26,11 @@ pub(super) struct PoseDrag {
     dir2d: egui::Vec2,
     px_per_unit: f32,
     axis_dir: Vec3,
-    bone: usize,
-    start_pose: Vec3,
-    start_tail: Vec3,
-    start_offset: Vec3,
-    parent: Quat,
+    bones: Vec<DragBone>,
     editing: bool,
-    frame: Quat,
     moving: bool,
+    center: Vec3,
+    ring: Option<(Vec3, f32)>,
 }
 
 #[derive(Default)]
@@ -35,6 +42,7 @@ pub(super) struct AnimEditor {
     pub autokey: bool,
     pub edit_bones: bool,
     pub bone: Option<usize>,
+    pub more: Vec<usize>,
     pub pose_mode: bool,
     pub key: Option<(Channel, usize)>,
     pub copied: Option<Vec3>,
@@ -43,7 +51,8 @@ pub(super) struct AnimEditor {
     key_drag: Option<(Channel, usize, f32, f32)>,
     scrubbing: bool,
     pose_drag: Option<PoseDrag>,
-    applied: Option<(ActorId, usize, u32, String)>,
+    applied: Option<(ActorId, usize, u32, u64)>,
+    before: Option<(ActorId, u64, Actor)>,
     seen: Vec<(Channel, Vec3)>,
 }
 
@@ -62,10 +71,71 @@ impl AnimEditor {
         }
     }
 
+    pub fn picked(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.bone.into_iter().collect();
+        for &b in &self.more {
+            if !v.contains(&b) {
+                v.push(b);
+            }
+        }
+        v
+    }
+
+    pub fn is_picked(&self, b: usize) -> bool {
+        self.bone == Some(b) || self.more.contains(&b)
+    }
+
+    pub fn pick(&mut self, b: Option<usize>, add: bool) {
+        if !add {
+            self.bone = b;
+            self.more.clear();
+            return;
+        }
+        let Some(b) = b else { return };
+        if self.bone == Some(b) {
+            self.bone = self.more.pop();
+        } else if let Some(i) = self.more.iter().position(|&x| x == b) {
+            self.more.remove(i);
+        } else {
+            if let Some(old) = self.bone {
+                self.more.push(old);
+            }
+            self.bone = Some(b);
+        }
+    }
+
     pub fn invalidate(&mut self) {
         self.applied = None;
         self.seen.clear();
     }
+}
+
+pub(super) fn refresh_snapshot(cache: &mut Option<(ActorId, u64, Actor)>, a: &Actor, fp_now: u64) {
+    if let Some((_, f, snap)) = cache.as_mut().filter(|(i, _, _)| *i == a.id) {
+        if *f == fp_now {
+            return;
+        }
+        snap.transform = a.transform;
+        if let (Some(dm), Some(sm)) = (snap.mesh.as_mut(), a.mesh.as_ref()) {
+            dm.color = sm.color;
+        }
+        if let (Some(dl), Some(sl)) = (snap.light.as_mut(), a.light.as_ref()) {
+            dl.intensity = sl.intensity;
+        }
+        if let (Some(dr), Some(sr)) = (rig_mut(snap), rig_of(a)) {
+            if dr.bones.len() == sr.bones.len() {
+                for (d, s) in dr.bones.iter_mut().zip(&sr.bones) {
+                    d.pose = s.pose;
+                    d.offset = s.offset;
+                }
+            }
+        }
+        if crate::fingerprint::of(&*snap) == fp_now {
+            *f = fp_now;
+            return;
+        }
+    }
+    *cache = Some((a.id, fp_now, a.clone()));
 }
 
 pub(super) fn rig_of(a: &Actor) -> Option<&Rig> {
@@ -121,6 +191,9 @@ pub(super) fn rig_ui(ui: &mut egui::Ui, a: &mut Actor, st: &mut AnimEditor) {
         if st.bone.is_some_and(|b| b >= rig.bones.len()) {
             st.bone = None;
         }
+        let nb = rig.bones.len();
+        st.more.retain(|&b| b < nb);
+        let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
         for i in 0..rig.bones.len() {
             let mut depth = 0;
             let mut p = rig.bones[i].parent;
@@ -130,23 +203,40 @@ pub(super) fn rig_ui(ui: &mut egui::Ui, a: &mut Actor, st: &mut AnimEditor) {
             }
             ui.horizontal(|ui| {
                 ui.add_space(depth as f32 * 12.0);
-                if ui.selectable_label(st.bone == Some(i), format!("🔗 {}", rig.bones[i].name)).clicked() {
-                    st.bone = Some(i);
+                if ui
+                    .selectable_label(st.is_picked(i), format!("🔗 {}", rig.bones[i].name))
+                    .on_hover_text("Shift or Ctrl click to select more than one bone")
+                    .clicked()
+                {
+                    st.pick(Some(i), add);
                 }
             });
         }
         ui.horizontal(|ui| {
             let child = if st.bone.is_some() { "➕ Child Bone" } else { "➕ Bone" };
             if ui.button(child).on_hover_text("Adds a bone at the tip of the selected bone").clicked() {
-                st.bone = Some(rig.add_bone(st.bone));
+                let b = rig.add_bone(st.bone);
+                st.pick(Some(b), false);
             }
             if st.bone.is_some() && ui.button("➕ Root Bone").clicked() {
-                st.bone = Some(rig.add_bone(None));
+                let b = rig.add_bone(None);
+                st.pick(Some(b), false);
             }
-            if let Some(b) = st.bone {
-                if ui.button("🗑").on_hover_text("Delete the selected bone").clicked() {
-                    rig.remove_bone(b);
-                    st.bone = None;
+            if st.bone.is_some() {
+                let n = st.picked().len();
+                let tip = if n > 1 { format!("Delete the {n} selected bones") } else { "Delete the selected bone".to_string() };
+                if ui.button("🗑").on_hover_text(tip).clicked() {
+                    let mut gone = st.picked();
+                    gone.sort_unstable();
+                    for b in gone.into_iter().rev() {
+                        if b < rig.bones.len() {
+                            rig.remove_bone(b);
+                        }
+                    }
+                    st.pick(None, false);
+                }
+                if n > 1 {
+                    ui.label(RichText::new(format!("{n} bones selected")).weak());
                 }
             }
         });
@@ -198,7 +288,7 @@ pub(super) fn rig_ui(ui: &mut egui::Ui, a: &mut Actor, st: &mut AnimEditor) {
     if removed {
         model.rig = None;
         st.pose_mode = false;
-        st.bone = None;
+        st.pick(None, false);
     }
     if let (Some((old, new)), Some(an)) = (rename, a.animation.as_mut()) {
         for c in &mut an.clips {
@@ -246,8 +336,8 @@ pub(super) fn animation_ui(ui: &mut egui::Ui, a: &mut Actor, st: &mut AnimEditor
     }
 }
 
-fn fp<T: serde::Serialize>(v: &T) -> String {
-    ron::to_string(v).unwrap_or_default()
+fn fp<T: serde::Serialize>(v: &T) -> u64 {
+    crate::fingerprint::of(v)
 }
 
 fn key_under(clip: &Clip, m: Pos2, rows: &[(Channel, f32)], tx: &dyn Fn(f32) -> f32) -> Option<(Channel, usize)> {
@@ -310,8 +400,8 @@ impl Editor {
             return;
         }
 
-        let before = self.world.actors[idx].clone();
-        let fp0 = fp(&before);
+        let fp0 = fp(&self.world.actors[idx]);
+        refresh_snapshot(&mut self.anim.before, &self.world.actors[idx], fp0);
         let st = &mut self.anim;
         let a = &mut self.world.actors[idx];
 
@@ -331,7 +421,11 @@ impl Editor {
         }
 
         let channels = anim::channels(a);
-        let pose_bone = st.bone.filter(|_| st.pose_mode).and_then(|b| rig_of(a).and_then(|r| r.bones.get(b)).map(|b| b.name.clone()));
+        let pose_bones: Vec<String> = if st.pose_mode {
+            rig_of(a).map(|r| st.picked().into_iter().filter_map(|b| r.bones.get(b).map(|b| b.name.clone())).collect()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let values: Vec<(Channel, Vec3)> = channels.iter().filter_map(|c| anim::read(a, c).map(|v| (c.clone(), v))).collect();
         let an = a.animation.as_mut().unwrap();
         if an.clips.is_empty() {
@@ -432,19 +526,26 @@ impl Editor {
                     .on_hover_text("The clip's ease: how values move between keys. A key can pick its own ease instead.");
                 });
                 ui.horizontal(|ui| {
-                    let what = match &pose_bone {
-                        Some(b) => format!("Key the bone {b}"),
-                        None => "Key Position, Rotation and Scale".to_string(),
+                    let what = match pose_bones.len() {
+                        0 => "Key Position, Rotation and Scale".to_string(),
+                        1 => format!("Key the bone {}", pose_bones[0]),
+                        n => format!("Key the {n} selected bones"),
                     };
                     let key_btn = egui::Button::new(RichText::new("🔑 Key").strong()).fill(Color32::from_rgb(120, 90, 20));
                     if ui.add(key_btn).on_hover_text(format!("{what} at the playhead")).clicked() {
-                        let chs: Vec<Channel> = match &pose_bone {
-                            Some(b) => {
+                        let chs: Vec<Channel> = if pose_bones.is_empty() {
+                            vec![Channel::Position, Channel::Rotation, Channel::Scale]
+                        } else {
+                            let mut v = Vec::new();
+                            for b in &pose_bones {
                                 let off = Channel::BoneOffset(b.clone());
                                 let moved = clip.track(&off).is_some() || values.iter().any(|(c, v)| *c == off && *v != Vec3::ZERO);
-                                if moved { vec![Channel::Bone(b.clone()), off] } else { vec![Channel::Bone(b.clone())] }
+                                v.push(Channel::Bone(b.clone()));
+                                if moved {
+                                    v.push(off);
+                                }
                             }
-                            None => vec![Channel::Position, Channel::Rotation, Channel::Scale],
+                            v
                         };
                         for ch in chs {
                             if let Some((_, v)) = values.iter().find(|(c, _)| *c == ch) {
@@ -537,119 +638,160 @@ impl Editor {
                 let ruler_h = 20.0;
                 let label_w = 150.0;
                 let h = ruler_h + row_h * rows.len().max(1) as f32 + 6.0;
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(300.0), h), Sense::click_and_drag());
-                let p = ui.painter_at(rect);
-                let len = clip.length.max(0.05);
-                let x0 = rect.left() + label_w;
-                let x1 = rect.right() - 10.0;
-                let tx = |t: f32| x0 + t / len * (x1 - x0);
-                let xt = |x: f32| ((x - x0) / (x1 - x0) * len).clamp(0.0, len);
-                p.rect_filled(rect, 3.0, Color32::from_gray(24));
-                p.rect_filled(Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.top() + ruler_h)), 0.0, Color32::from_gray(38));
-                let step = ruler_step(len, x1 - x0);
-                let mut t = 0.0;
-                while t <= len + 1e-4 {
-                    let x = tx(t);
-                    p.line_segment([Pos2::new(x, rect.top() + ruler_h - 6.0), Pos2::new(x, rect.bottom())], Stroke::new(1.0f32, Color32::from_gray(48)));
-                    p.text(Pos2::new(x + 2.0, rect.top() + 2.0), Align2::LEFT_TOP, format!("{}", (t * 100.0).round() / 100.0), FontId::proportional(11.0), Color32::from_gray(170));
-                    t += step;
-                }
-                let row_y: Vec<(Channel, f32)> = rows.iter().enumerate().map(|(i, c)| (c.clone(), rect.top() + ruler_h + row_h * (i as f32 + 0.5) + 2.0)).collect();
-                let hover = ui.input(|i| i.pointer.hover_pos());
                 let mut remove_track: Option<Channel> = None;
-                for (i, (ch, y)) in row_y.iter().enumerate() {
-                    if i % 2 == 1 {
-                        p.rect_filled(Rect::from_center_size(Pos2::new(rect.center().x, *y), egui::vec2(rect.width(), row_h)), 0.0, Color32::from_white_alpha(6));
+                egui::ScrollArea::vertical()
+                    .id_salt(("anim_tracks", id))
+                    .max_height(420.0)
+                    .auto_shrink([false, true])
+                    .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR | egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+                    .show(ui, |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(300.0), h), Sense::click_and_drag());
+                    let view = rect.intersect(ui.clip_rect());
+                    let p = ui.painter_at(view);
+                    let top = view.top();
+                    let len = clip.length.max(0.05);
+                    let x0 = rect.left() + label_w;
+                    let x1 = rect.right() - 10.0;
+                    let tx = |t: f32| x0 + t / len * (x1 - x0);
+                    let xt = |x: f32| ((x - x0) / (x1 - x0) * len).clamp(0.0, len);
+                    p.rect_filled(view, 3.0, Color32::from_gray(24));
+                    let step = ruler_step(len, x1 - x0);
+                    let mut grid = Vec::new();
+                    let mut t = 0.0;
+                    while t <= len + 1e-4 {
+                        grid.push(t);
+                        t += step;
                     }
-                    p.text(Pos2::new(rect.left() + 8.0, *y), Align2::LEFT_CENTER, ch.label(), FontId::proportional(13.0), Color32::from_gray(220));
-                    let xpos = Pos2::new(x0 - 14.0, *y);
-                    let hot = hover.is_some_and(|m| m.distance(xpos) < 8.0);
-                    p.text(xpos, Align2::CENTER_CENTER, "✖", FontId::proportional(11.0), if hot { Color32::from_rgb(255, 120, 120) } else { Color32::from_gray(90) });
-                    if hot && resp.clicked_by(MouseButton::Primary) {
-                        remove_track = Some(ch.clone());
+                    for &t in &grid {
+                        let x = tx(t);
+                        p.line_segment([Pos2::new(x, top + ruler_h - 6.0), Pos2::new(x, view.bottom())], Stroke::new(1.0f32, Color32::from_gray(48)));
                     }
-                    if let Some(tr) = clip.track(ch) {
-                        for (k, key) in tr.keys.iter().enumerate() {
-                            let c = Pos2::new(tx(key.t), *y);
-                            let sel = st.key.as_ref() == Some(&(ch.clone(), k));
-                            let s = if sel { 7.0 } else { 5.5 };
-                            let col = if sel { SELECT } else { Color32::from_gray(215) };
-                            p.add(egui::Shape::convex_polygon(
-                                vec![c + egui::vec2(0.0, -s), c + egui::vec2(s, 0.0), c + egui::vec2(0.0, s), c + egui::vec2(-s, 0.0)],
-                                col,
-                                Stroke::new(1.0f32, Color32::BLACK),
-                            ));
+                    let row_y: Vec<(Channel, f32)> = rows.iter().enumerate().map(|(i, c)| (c.clone(), rect.top() + ruler_h + row_h * (i as f32 + 0.5) + 2.0)).collect();
+                    let vis: Vec<(Channel, f32)> =
+                        row_y.iter().filter(|(_, y)| *y + row_h * 0.5 > top + ruler_h && *y - row_h * 0.5 < view.bottom()).cloned().collect();
+                    let hover = ui.input(|i| i.pointer.hover_pos());
+                    let mut diamonds = egui::epaint::Mesh::default();
+                    let mut diamond = |c: Pos2, s: f32, col: Color32| {
+                        let i = diamonds.vertices.len() as u32;
+                        for d in [egui::vec2(0.0, -s), egui::vec2(s, 0.0), egui::vec2(0.0, s), egui::vec2(-s, 0.0)] {
+                            diamonds.colored_vertex(c + d, col);
                         }
-                    }
-                }
-                if rows.is_empty() {
-                    p.text(Pos2::new(x0 + 8.0, rect.top() + ruler_h + row_h * 0.5 + 2.0), Align2::LEFT_CENTER, "No tracks yet: press 🔑 Key, or add a track below", FontId::proportional(13.0), Color32::from_gray(140));
-                }
-                let px = tx(st.time.clamp(0.0, len));
-                p.line_segment([Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())], Stroke::new(2.0f32, Color32::from_rgb(240, 70, 70)));
-                p.add(egui::Shape::convex_polygon(
-                    vec![Pos2::new(px - 6.0, rect.top()), Pos2::new(px + 6.0, rect.top()), Pos2::new(px, rect.top() + 8.0)],
-                    Color32::from_rgb(240, 70, 70),
-                    Stroke::NONE,
-                ));
-
-                if resp.drag_started_by(MouseButton::Primary) {
-                    let o = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
-                    if let Some((ch, k)) = key_under(clip, o, &row_y, &tx) {
-                        let t0 = clip.track(&ch).unwrap().keys[k].t;
-                        st.key = Some((ch.clone(), k));
-                        st.key_drag = Some((ch, k, t0, o.x));
-                    } else if o.x >= x0 - 4.0 {
-                        st.scrubbing = true;
-                        st.playing = false;
-                    }
-                }
-                if resp.dragged_by(MouseButton::Primary) {
-                    let m = hover.unwrap_or_default();
-                    if let Some((ch, k, t0, ox)) = st.key_drag.clone() {
-                        let mut nt = (t0 + (m.x - ox) / (x1 - x0) * len).clamp(0.0, len);
-                        if !ui.input(|i| i.modifiers.shift) {
-                            nt = (nt * 100.0).round() / 100.0;
+                        diamonds.add_triangle(i, i + 1, i + 2);
+                        diamonds.add_triangle(i, i + 2, i + 3);
+                    };
+                    let mut selected_key: Option<Pos2> = None;
+                    for (ch, y) in &vis {
+                        let i = row_y.iter().position(|(c, _)| c == ch).unwrap_or(0);
+                        if i % 2 == 1 {
+                            p.rect_filled(Rect::from_center_size(Pos2::new(rect.center().x, *y), egui::vec2(rect.width(), row_h)), 0.0, Color32::from_white_alpha(6));
                         }
-                        let tr = clip.track_mut(&ch);
-                        if let Some(key) = tr.keys.get_mut(k) {
-                            key.t = nt;
-                            let v = key.v;
-                            tr.sort();
-                            let j = tr.keys.iter().position(|q| q.t == nt && q.v == v).unwrap_or(k);
-                            st.key = Some((ch.clone(), j));
-                            st.key_drag = Some((ch, j, t0, ox));
+                        p.text(Pos2::new(rect.left() + 8.0, *y), Align2::LEFT_CENTER, ch.label(), FontId::proportional(13.0), Color32::from_gray(220));
+                        let xpos = Pos2::new(x0 - 14.0, *y);
+                        let hot = hover.is_some_and(|m| m.distance(xpos) < 8.0);
+                        p.text(xpos, Align2::CENTER_CENTER, "✖", FontId::proportional(11.0), if hot { Color32::from_rgb(255, 120, 120) } else { Color32::from_gray(90) });
+                        if hot && resp.clicked_by(MouseButton::Primary) {
+                            remove_track = Some(ch.clone());
                         }
-                    } else if st.scrubbing {
-                        st.time = xt(m.x);
-                    }
-                }
-                if resp.drag_stopped() {
-                    if let Some((ch, _, _, _)) = st.key_drag.take() {
-                        let tr = clip.track_mut(&ch);
-                        let mut seen: Vec<f32> = Vec::new();
-                        tr.keys.retain(|k| {
-                            let dup = seen.iter().any(|s| (s - k.t).abs() < 1e-3);
-                            seen.push(k.t);
-                            !dup
-                        });
-                        st.key = st.key.clone().filter(|(c, i)| clip.track(c).is_some_and(|t| *i < t.keys.len()));
-                    }
-                    st.scrubbing = false;
-                }
-                if resp.clicked_by(MouseButton::Primary) && remove_track.is_none() {
-                    if let Some(m) = hover {
-                        match key_under(clip, m, &row_y, &tx) {
-                            Some(k) => st.key = Some(k),
-                            None if m.x >= x0 - 4.0 => {
-                                st.time = xt(m.x);
-                                st.key = None;
-                                st.playing = false;
+                        if let Some(tr) = clip.track(ch) {
+                            let sel_k = st.key.as_ref().filter(|(c, _)| c == ch).map(|(_, k)| *k);
+                            let mut last_x = f32::NEG_INFINITY;
+                            for (k, key) in tr.keys.iter().enumerate() {
+                                let c = Pos2::new(tx(key.t), *y);
+                                if sel_k == Some(k) {
+                                    selected_key = Some(c);
+                                    continue;
+                                }
+                                if c.x - last_x < 1.5 {
+                                    continue;
+                                }
+                                last_x = c.x;
+                                diamond(c, 6.5, Color32::BLACK);
+                                diamond(c, 5.0, Color32::from_gray(215));
                             }
-                            None => st.key = None,
                         }
                     }
-                }
+                    if let Some(c) = selected_key {
+                        diamond(c, 8.5, Color32::BLACK);
+                        diamond(c, 7.0, SELECT);
+                    }
+                    p.add(egui::Shape::mesh(diamonds));
+                    if rows.is_empty() {
+                        p.text(Pos2::new(x0 + 8.0, rect.top() + ruler_h + row_h * 0.5 + 2.0), Align2::LEFT_CENTER, "No tracks yet: press 🔑 Key, or add a track below", FontId::proportional(13.0), Color32::from_gray(140));
+                    }
+                    p.rect_filled(Rect::from_min_max(Pos2::new(view.left(), top), Pos2::new(view.right(), top + ruler_h)), 0.0, Color32::from_gray(24));
+                    p.rect_filled(Rect::from_min_max(Pos2::new(x0, top), Pos2::new(x1, top + ruler_h)), 0.0, Color32::from_gray(38));
+                    for &t in &grid {
+                        let x = tx(t);
+                        p.line_segment([Pos2::new(x, top + ruler_h - 6.0), Pos2::new(x, top + ruler_h)], Stroke::new(1.0f32, Color32::from_gray(60)));
+                        p.text(Pos2::new(x + 2.0, top + 2.0), Align2::LEFT_TOP, format!("{}", (t * 100.0).round() / 100.0), FontId::proportional(11.0), Color32::from_gray(170));
+                    }
+                    let px = tx(st.time.clamp(0.0, len));
+                    p.line_segment([Pos2::new(px, top), Pos2::new(px, view.bottom())], Stroke::new(2.0f32, Color32::from_rgb(240, 70, 70)));
+                    p.add(egui::Shape::convex_polygon(
+                        vec![Pos2::new(px - 6.0, top), Pos2::new(px + 6.0, top), Pos2::new(px, top + 8.0)],
+                        Color32::from_rgb(240, 70, 70),
+                        Stroke::NONE,
+                    ));
+
+                    if resp.drag_started_by(MouseButton::Primary) {
+                        let o = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
+                        if let Some((ch, k)) = key_under(clip, o, &vis, &tx).filter(|_| o.y >= top + ruler_h) {
+                            let t0 = clip.track(&ch).unwrap().keys[k].t;
+                            st.key = Some((ch.clone(), k));
+                            st.key_drag = Some((ch, k, t0, o.x));
+                        } else if o.x >= x0 - 4.0 {
+                            st.scrubbing = true;
+                            st.playing = false;
+                        }
+                    }
+                    if resp.dragged_by(MouseButton::Primary) {
+                        let m = hover.unwrap_or_default();
+                        if let Some((ch, k, t0, ox)) = st.key_drag.clone() {
+                            let mut nt = (t0 + (m.x - ox) / (x1 - x0) * len).clamp(0.0, len);
+                            if !ui.input(|i| i.modifiers.shift) {
+                                nt = (nt * 100.0).round() / 100.0;
+                            }
+                            let tr = clip.track_mut(&ch);
+                            if let Some(key) = tr.keys.get_mut(k) {
+                                key.t = nt;
+                                let v = key.v;
+                                tr.sort();
+                                let j = tr.keys.iter().position(|q| q.t == nt && q.v == v).unwrap_or(k);
+                                st.key = Some((ch.clone(), j));
+                                st.key_drag = Some((ch, j, t0, ox));
+                            }
+                        } else if st.scrubbing {
+                            st.time = xt(m.x);
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        if let Some((ch, _, _, _)) = st.key_drag.take() {
+                            let tr = clip.track_mut(&ch);
+                            let mut seen: Vec<f32> = Vec::new();
+                            tr.keys.retain(|k| {
+                                let dup = seen.iter().any(|s| (s - k.t).abs() < 1e-3);
+                                seen.push(k.t);
+                                !dup
+                            });
+                            st.key = st.key.clone().filter(|(c, i)| clip.track(c).is_some_and(|t| *i < t.keys.len()));
+                        }
+                        st.scrubbing = false;
+                    }
+                    if resp.clicked_by(MouseButton::Primary) && remove_track.is_none() {
+                        if let Some(m) = hover {
+                            let on_ruler = m.y < top + ruler_h;
+                            match key_under(clip, m, &vis, &tx).filter(|_| !on_ruler) {
+                                Some(k) => st.key = Some(k),
+                                None if m.x >= x0 - 4.0 => {
+                                    st.time = xt(m.x);
+                                    st.key = None;
+                                    st.playing = false;
+                                }
+                                None => st.key = None,
+                            }
+                        }
+                    }
+                });
                 if let Some(ch) = remove_track {
                     clip.tracks.retain(|t| t.channel != ch);
                     st.key = None;
@@ -676,6 +818,7 @@ impl Editor {
         });
 
         if fp(&self.world.actors[idx]) != fp0 {
+            let before = self.anim.before.take().unwrap().2;
             self.after_edit(|lvl| {
                 if let Some(slot) = lvl.actors.iter_mut().find(|x| x.id == before.id) {
                     *slot = before.clone();
@@ -687,21 +830,24 @@ impl Editor {
         let st = &mut self.anim;
         let a = &mut self.world.actors[idx];
         let an = a.animation.as_ref().unwrap();
-        let Some(clip) = an.clips.get(st.clip).cloned() else { return };
+        let Some(clip) = an.clips.get(st.clip) else { return };
+        let (clip_len, clip_loop) = (clip.length, clip.looping);
+        let clip_fp = fp(clip);
         if st.playing {
             st.time += dt * an.speed;
-            if st.time > clip.length || st.time < 0.0 {
-                if clip.looping {
-                    st.time = st.time.rem_euclid(clip.length.max(0.05));
+            if st.time > clip_len || st.time < 0.0 {
+                if clip_loop {
+                    st.time = st.time.rem_euclid(clip_len.max(0.05));
                 } else {
-                    st.time = st.time.clamp(0.0, clip.length);
+                    st.time = st.time.clamp(0.0, clip_len);
                     st.playing = false;
                 }
             }
             ui.ctx().request_repaint();
         }
-        let want = (id, st.clip, (st.time * 10000.0).round() as u32, fp(&clip));
+        let want = (id, st.clip, (st.time * 10000.0).round() as u32, clip_fp);
         if st.applied.as_ref() != Some(&want) && st.key_drag.is_none() {
+            let clip = clip.clone();
             anim::apply_clip(a, &clip, st.time);
             st.applied = Some(want);
         }
@@ -764,7 +910,7 @@ impl Editor {
         };
         self.anim.follow(id);
         let Some(a) = self.world.get(id) else { return };
-        let Some(rig) = rig_of(a).cloned() else {
+        let Some(rig) = rig_of(a).map(|r| Rig { bones: r.bones.clone(), falloff: r.falloff, hold: r.hold, skin: Vec::new() }) else {
             self.anim.pose_mode = false;
             return;
         };
@@ -820,21 +966,25 @@ impl Editor {
                 }
                 let px = v.length().max(1.0);
                 self.checkpoint();
-                self.anim.pose_drag = Some(PoseDrag {
-                    axis,
-                    start_mouse,
-                    dir2d: v / px,
-                    px_per_unit: px / g.length,
-                    axis_dir,
-                    bone: b,
-                    start_pose: rig.bones[b].pose,
-                    start_tail: rig.bones[b].tail,
-                    start_offset: rig.bones[b].offset,
-                    parent: rig.parent_rotation(b),
-                    editing,
-                    frame: tf.quat() * rig.parent_rotation(b),
-                    moving,
-                });
+                let mut picked = self.anim.picked();
+                picked.retain(|&p| p < rig.bones.len());
+                if !picked.contains(&b) {
+                    picked.insert(0, b);
+                }
+                let bones = picked
+                    .into_iter()
+                    .map(|p| DragBone {
+                        bone: p,
+                        start_pose: rig.bones[p].pose,
+                        start_tail: rig.bones[p].tail,
+                        start_offset: rig.bones[p].offset,
+                        parent: rig.parent_rotation(p),
+                        frame: tf.quat() * rig.parent_rotation(p),
+                    })
+                    .collect();
+                let center = tf.point(joints[b].0);
+                let ring = if moving { None } else { ring_hit(&proj, center, axis_dir, start_mouse, 0.25).map(|h| (h, 0.0)) };
+                self.anim.pose_drag = Some(PoseDrag { axis, start_mouse, dir2d: v / px, px_per_unit: px / g.length, axis_dir, bones, editing, moving, center, ring });
             }
         }
         if let Some(d) = self.anim.pose_drag.clone() {
@@ -852,21 +1002,36 @@ impl Editor {
                         if let Some(s) = snap {
                             delta[d.axis] = super::Snap::round(delta[d.axis], s.grid * 0.1);
                         }
-                        if d.editing {
-                            if !posed {
-                                r.move_tail(d.bone, d.start_tail + delta);
+                        for db in &d.bones {
+                            if db.bone >= r.bones.len() {
+                                continue;
                             }
-                        } else {
-                            r.bones[d.bone].offset = d.start_offset + d.parent.inverse() * delta;
+                            if d.editing {
+                                if !posed {
+                                    r.move_tail(db.bone, db.start_tail + delta);
+                                }
+                            } else {
+                                r.bones[db.bone].offset = db.start_offset + db.parent.inverse() * delta;
+                            }
                         }
                     } else {
-                        let mut deg = pixels * 0.5;
+                        let mut deg = match d.ring {
+                            Some((h, prev)) => ring_turn(&proj, d.center, d.axis_dir, h, m, prev),
+                            None => pixels * 0.5,
+                        };
+                        if let Some(r) = self.anim.pose_drag.as_mut().and_then(|x| x.ring.as_mut()) {
+                            r.1 = deg;
+                        }
                         if let Some(s) = snap {
                             deg = super::Snap::round(deg, s.angle);
                         }
                         let rot = Quat::from_axis_angle(d.axis_dir.normalize_or(Vec3::Y), deg.to_radians());
-                        let local = d.frame.inverse() * rot * d.frame * rotation_quat(d.start_pose);
-                        r.bones[d.bone].pose = euler_near(local, d.start_pose);
+                        for db in &d.bones {
+                            if db.bone < r.bones.len() {
+                                let local = db.frame.inverse() * rot * db.frame * rotation_quat(db.start_pose);
+                                r.bones[db.bone].pose = euler_near(local, db.start_pose);
+                            }
+                        }
                     }
                     self.dirty = true;
                 }
@@ -877,7 +1042,8 @@ impl Editor {
 
         if resp.clicked_by(MouseButton::Primary) && hovered_axis.is_none() {
             if let Some(m) = hover {
-                self.anim.bone = joints
+                let add = ctx.input(|i| i.modifiers.shift || i.modifiers.command);
+                let hit = joints
                     .iter()
                     .enumerate()
                     .filter_map(|(i, (h, t))| {
@@ -887,11 +1053,15 @@ impl Editor {
                     .filter(|(_, d)| *d < 10.0)
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(i, _)| i);
+                if hit.is_some() || !add {
+                    self.anim.pick(hit, add);
+                }
             }
         }
 
         if let Some(a) = self.world.get(id) {
-            draw_bones(painter, &proj, a, self.anim.bone, true);
+            let picked = self.anim.picked();
+            draw_bones(painter, &proj, a, &picked, true);
         }
         if let Some(g) = &gizmo {
             draw_gizmo(painter, g, mode, hovered_axis);
@@ -900,7 +1070,7 @@ impl Editor {
             let warn = if rig.is_posed() { "   (Reset Pose first: bones are placed in the rest pose)" } else { "" };
             format!("✏ Edit Bones · W drags the bone tip at rest{warn} · Shift+W does this without the toggle · Esc exits")
         } else {
-            "🔗 Pose Mode · click a bone · E rotate · W move (the mesh follows) · Shift+W or ✏ Edit Bones places tips at rest · Esc exits".to_string()
+            "🔗 Pose Mode · click a bone (Shift or Ctrl adds more) · E rotate · W move (the mesh follows) · Shift+W or ✏ Edit Bones places tips at rest · Esc exits".to_string()
         };
         painter.text(rect.left_top() + egui::vec2(10.0, 8.0), Align2::LEFT_TOP, info, FontId::proportional(13.0), Color32::from_rgb(255, 200, 120));
     }
@@ -918,11 +1088,11 @@ fn delete_key(clip: &mut Clip, st: &mut AnimEditor) {
     }
 }
 
-pub(super) fn draw_bones(p: &egui::Painter, proj: &Projector, a: &Actor, selected: Option<usize>, active: bool) {
+pub(super) fn draw_bones(p: &egui::Painter, proj: &Projector, a: &Actor, selected: &[usize], active: bool) {
     let Some(rig) = rig_of(a) else { return };
     for (i, (h, t)) in rig.posed_joints().into_iter().enumerate() {
         let (Some(hs), Some(ts)) = (proj.to_screen(a.transform.point(h)), proj.to_screen(a.transform.point(t))) else { continue };
-        let sel = selected == Some(i);
+        let sel = selected.contains(&i);
         let color = if sel {
             SELECT
         } else if active {

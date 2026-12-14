@@ -77,8 +77,8 @@ pub(super) fn grid(id: impl std::hash::Hash, ui: &mut egui::Ui, contents: impl F
     egui::Grid::new(id).num_columns(2).spacing([10.0, 4.0]).show(ui, contents);
 }
 
-fn fingerprint<T: serde::Serialize>(v: &T) -> String {
-    ron::to_string(v).unwrap_or_default()
+fn fingerprint<T: serde::Serialize>(v: &T) -> u64 {
+    crate::fingerprint::of(v)
 }
 
 impl Editor {
@@ -281,8 +281,8 @@ impl Editor {
     }
 
     fn actor_details(&mut self, ui: &mut egui::Ui, idx: usize) {
-        let before = self.world.actors[idx].clone();
-        let fp = fingerprint(&before);
+        let fp = fingerprint(&self.world.actors[idx]);
+        super::animation::refresh_snapshot(&mut self.details_before, &self.world.actors[idx], fp);
         let scripts: Vec<String> = self.registry.script_names();
         let prefabs: Vec<String> = self.registry.prefab_list().map(|(n, _)| n.to_string()).collect();
         let mut duplicate = false;
@@ -1122,6 +1122,7 @@ impl Editor {
         });
 
         if fingerprint(&self.world.actors[idx]) != fp {
+            let before = self.details_before.take().unwrap().2;
             self.after_edit(|lvl| {
                 if let Some(slot) = lvl.actors.iter_mut().find(|x| x.id == before.id) {
                     *slot = before.clone();

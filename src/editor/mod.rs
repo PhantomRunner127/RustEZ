@@ -46,6 +46,7 @@ struct GizmoDrag {
     px_per_unit: f32,
     length: f32,
     axis_dir: Vec3,
+    ring: Option<(Vec3, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +65,7 @@ pub struct Editor {
     snapshot: Option<Level>,
     cam_speed: f32,
     selected: Option<ActorId>,
+    details_before: Option<(ActorId, u64, Actor)>,
     extra: Vec<ActorId>,
     extra_owner: Option<ActorId>,
     gizmo: GizmoMode,
@@ -123,6 +125,7 @@ impl Editor {
             snapshot: None,
             cam_speed: 10.0,
             selected: None,
+            details_before: None,
             extra: Vec::new(),
             extra_owner: None,
             gizmo: GizmoMode::Move,

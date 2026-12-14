@@ -42,13 +42,15 @@ impl Bone {
 pub struct Rig {
     pub bones: Vec<Bone>,
     pub falloff: f32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skin: Vec<Vec<(u16, f32)>>,
     #[serde(skip)]
     pub hold: bool,
 }
 
 impl Default for Rig {
     fn default() -> Self {
-        Rig { bones: Vec::new(), falloff: 4.0, hold: false }
+        Rig { bones: Vec::new(), falloff: 4.0, skin: Vec::new(), hold: false }
     }
 }
 
@@ -165,6 +167,10 @@ impl Rig {
     }
 
     pub fn weights(&self, points: &[Vec3]) -> Vec<Vec<(usize, f32)>> {
+        if !self.skin.is_empty() && self.skin.len() == points.len() {
+            let n = self.bones.len();
+            return self.skin.iter().map(|ws| ws.iter().filter(|(b, _)| (*b as usize) < n).map(|&(b, w)| (b as usize, w)).collect()).collect();
+        }
         let k = self.falloff.max(0.5);
         points
             .iter()

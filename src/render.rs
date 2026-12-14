@@ -174,6 +174,7 @@ pub struct Renderer {
     shapes: HashMap<Shape, ShapeMesh>,
     objects: HashMap<ActorId, Vec<(MeshKey, Object3d)>>,
     groups: HashMap<ActorId, (u64, ModelGroups)>,
+    skins: HashMap<ActorId, SkinCache>,
     geometry_rev: u64,
     textures: HashMap<String, Option<Rc<GpuTexture>>>,
     suns: HashMap<ActorId, crate::shadow::SunLight>,
@@ -220,6 +221,7 @@ impl Renderer {
             shapes,
             objects: HashMap::new(),
             groups: HashMap::new(),
+            skins: HashMap::new(),
             geometry_rev: 0,
             textures: HashMap::new(),
             suns: HashMap::new(),
@@ -375,8 +377,7 @@ impl Renderer {
                     continue;
                 }
             }
-            let posed = mesh.model.as_ref().and_then(|m| m.posed());
-            let model_opt = posed.as_ref().or(mesh.model.as_ref());
+            let model_opt = mesh.model.as_ref();
             let scale = a.transform.scale / mesh.texture_size.max(0.01);
             let parts: Vec<(MeshKey, Option<String>, Color)> = match model_opt {
                 None => {
@@ -425,7 +426,18 @@ impl Renderer {
                     Some(model) => {
                         let own = !texture_overridden(model, mesh);
                         let groups = self.groups.get(&a.id).map(|g| &g.1);
-                        groups.into_iter().flatten().map(|(_, _, faces)| model_mesh(model, faces, scale, mesh.texture_offset, own)).collect()
+                        let made: Vec<(td::CpuMesh, Vec<u32>)> =
+                            groups.into_iter().flatten().map(|(_, _, faces)| model_mesh(model, faces, scale, mesh.texture_offset, own)).collect();
+                        if model.rig.as_ref().is_some_and(|r| !r.bones.is_empty()) {
+                            let groups = made
+                                .iter()
+                                .map(|(c, s)| SkinGroup { src: s.clone(), normals: c.normals.clone().unwrap_or_default(), tangents: c.tangents.clone().unwrap_or_default() })
+                                .collect();
+                            self.skins.insert(a.id, SkinCache { key: 0, weights: Vec::new(), posed: false, groups });
+                        } else {
+                            self.skins.remove(&a.id);
+                        }
+                        made.into_iter().map(|(c, _)| c).collect()
                     }
                 };
                 let built = cpus
@@ -452,10 +464,55 @@ impl Renderer {
                     .then(|| [strength, mesh.roughness.clamp(0.02, 1.0), mesh.metallic.clamp(0.0, 1.0)]);
                 gm.material.ssao = ao_tex.clone().filter(|_| !gm.material.is_transparent);
             }
+            if let (Some(model), Some(sk)) = (mesh.model.as_ref(), self.skins.get_mut(&a.id)) {
+                if let Some(rig) = model.rig.as_ref() {
+                    let posed = !rig.hold && rig.is_posed();
+                    if posed || sk.posed {
+                        let key = rig_key(rig, model.points.len());
+                        if sk.key != key || sk.weights.len() != model.points.len() {
+                            sk.weights = rig.weights(&model.points);
+                            sk.key = key;
+                        }
+                        let mats = if posed { rig.matrices() } else { vec![Mat4::IDENTITY; rig.bones.len()] };
+                        let (pos, rot) = skin_points(&model.points, &sk.weights, &mats);
+                        for ((_, gm), g) in self.objects.get_mut(&a.id).unwrap().iter_mut().zip(&sk.groups) {
+                            if g.src.is_empty() || g.src.len() != gm.geometry.vertex_count() as usize {
+                                continue;
+                            }
+                            let ps: Vec<td::Vec3> = g.src.iter().map(|&s| td_vec(pos[s as usize])).collect();
+                            let _ = gm.geometry.set_positions(&ps);
+                            if g.normals.len() == g.src.len() {
+                                let ns: Vec<td::Vec3> = g
+                                    .src
+                                    .iter()
+                                    .zip(&g.normals)
+                                    .map(|(&s, n)| td_vec((rot[s as usize] * Vec3::new(n.x, n.y, n.z)).normalize_or_zero()))
+                                    .collect();
+                                let _ = gm.geometry.set_normals(&ns);
+                            }
+                            if g.tangents.len() == g.src.len() {
+                                let ts: Vec<td::Vec4> = g
+                                    .src
+                                    .iter()
+                                    .zip(&g.tangents)
+                                    .map(|(&s, t)| {
+                                        let v = (rot[s as usize] * Vec3::new(t.x, t.y, t.z)).normalize_or_zero();
+                                        td::vec4(v.x, v.y, v.z, t.w)
+                                    })
+                                    .collect();
+                                let _ = gm.geometry.set_tangents(&ts);
+                            }
+                        }
+                        sk.posed = posed;
+                        self.geometry_rev += 1;
+                    }
+                }
+            }
             visible.push(a.id);
         }
         self.objects.retain(|id, _| world.actors.iter().any(|a| a.id == *id && a.mesh.is_some()));
         self.groups.retain(|id, _| self.objects.contains_key(id));
+        self.skins.retain(|id, _| self.objects.contains_key(id));
 
         let s = &world.settings;
         let lighting = s.lighting;
@@ -1008,6 +1065,55 @@ fn texture_overridden(model: &crate::model::Model, mesh: &MeshComponent) -> bool
         && model.faces.first().is_some_and(|first| first.texture.is_some() && model.faces.iter().all(|f| f.texture == first.texture))
 }
 
+struct SkinGroup {
+    src: Vec<u32>,
+    normals: Vec<td::Vec3>,
+    tangents: Vec<td::Vec4>,
+}
+
+struct SkinCache {
+    key: u64,
+    weights: Vec<Vec<(usize, f32)>>,
+    posed: bool,
+    groups: Vec<SkinGroup>,
+}
+
+fn rig_key(rig: &crate::rig::Rig, points: usize) -> u64 {
+    let mut h = FastHash(points as u64);
+    h.mix(rig.falloff.to_bits() as u64);
+    h.mix(rig.skin.len() as u64);
+    for b in &rig.bones {
+        h.mix(b.parent.map_or(u64::MAX, |p| p as u64));
+        for v in [b.head, b.tail] {
+            h.mix(((v.x.to_bits() as u64) << 32) | v.y.to_bits() as u64);
+            h.mix(v.z.to_bits() as u64);
+        }
+        h.mix(b.reach.to_bits() as u64);
+    }
+    h.0
+}
+
+fn skin_points(points: &[Vec3], weights: &[Vec<(usize, f32)>], mats: &[Mat4]) -> (Vec<Vec3>, Vec<Mat3>) {
+    let mut pos = Vec::with_capacity(points.len());
+    let mut rot = Vec::with_capacity(points.len());
+    for (p, ws) in points.iter().zip(weights) {
+        if ws.is_empty() {
+            pos.push(*p);
+            rot.push(Mat3::IDENTITY);
+            continue;
+        }
+        let mut m = Mat4::ZERO;
+        for &(b, w) in ws {
+            if let Some(bm) = mats.get(b) {
+                m += *bm * w;
+            }
+        }
+        pos.push(m.transform_point3(*p));
+        rot.push(Mat3::from_mat4(m));
+    }
+    (pos, rot)
+}
+
 type ModelGroups = Vec<(Option<String>, Color, Vec<usize>)>;
 
 fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> ModelGroups {
@@ -1089,8 +1195,9 @@ fn model_hash(model: &crate::model::Model, mesh: &MeshComponent, uv_scale: Vec3)
     h.finish()
 }
 
-fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offset: Vec2, own_uv: bool) -> td::CpuMesh {
+fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offset: Vec2, own_uv: bool) -> (td::CpuMesh, Vec<u32>) {
     let mut m = MeshBuilder::default();
+    let mut src: Vec<u32> = Vec::new();
     let face_normals: Vec<Vec3> = (0..model.faces.len()).map(|f| model.face_normal(f)).collect();
     let around = if model.smooth > 0.0 { model.faces_around_points() } else { Vec::new() };
     for &f in faces {
@@ -1117,6 +1224,7 @@ fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offs
                 let p = model.points[v[c] as usize];
                 let normal = corner.get(c).copied().unwrap_or(n);
                 let t = own.map(|u| u[c] + off).unwrap_or_else(|| uv(p));
+                src.push(v[c]);
                 m.vert_uv(p, normal, t, [Ax::X, Ax::X])
             });
             m.tri(idx[0], idx[1], idx[2]);
@@ -1125,8 +1233,9 @@ fn model_mesh(model: &crate::model::Model, faces: &[usize], uv_scale: Vec3, offs
     if m.pos.is_empty() {
         let z = m.vert(Vec3::ZERO, Vec3::Y);
         m.tri(z, z, z);
+        src.clear();
     }
-    m.build().mesh
+    (m.build().mesh, src)
 }
 
 type SkyKey = ([u8; 3], Option<([i32; 3], [i32; 3])>);
@@ -1155,8 +1264,8 @@ mod uv_offset_tests {
         let mut model = crate::model::Model::from_shape(Shape::Cube);
         model.faces[0].uv_offset = Some(Vec2::new(0.5, 0.0));
         let all: Vec<usize> = (0..model.faces.len()).collect();
-        let base = model_mesh(&model, &all, Vec3::ONE, Vec2::ZERO, true).uvs.unwrap();
-        let moved = model_mesh(&model, &all, Vec3::ONE, Vec2::new(0.0, 0.1), true).uvs.unwrap();
+        let base = model_mesh(&model, &all, Vec3::ONE, Vec2::ZERO, true).0.uvs.unwrap();
+        let moved = model_mesh(&model, &all, Vec3::ONE, Vec2::new(0.0, 0.1), true).0.uvs.unwrap();
         let n0 = model.triangles(0).count() * 3;
         for (i, (a, b)) in base.iter().zip(moved.iter()).enumerate() {
             let expect = if i < n0 { 0.0 } else { 0.1 };

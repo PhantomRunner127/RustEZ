@@ -37,6 +37,26 @@ impl Projector<'_> {
     }
 }
 
+pub(super) fn ring_hit(proj: &Projector, center: Vec3, axis: Vec3, m: Pos2, min_facing: f32) -> Option<Vec3> {
+    let axis = axis.normalize_or_zero();
+    let (o, d) = proj.ray(m);
+    let d = d.normalize_or_zero();
+    let denom = d.dot(axis);
+    if denom.abs() < min_facing.max(1e-4) {
+        return None;
+    }
+    let t = (center - o).dot(axis) / denom;
+    let v = o + d * t - center;
+    (t > 0.0 && v.length() > 1e-5).then_some(v)
+}
+
+pub(super) fn ring_turn(proj: &Projector, center: Vec3, axis: Vec3, start: Vec3, m: Pos2, prev: f32) -> f32 {
+    let axis = axis.normalize_or_zero();
+    let Some(now) = ring_hit(proj, center, axis, m, 0.0) else { return prev };
+    let raw = start.cross(now).dot(axis).atan2(start.dot(now)).to_degrees();
+    prev + (raw - prev + 180.0).rem_euclid(360.0) - 180.0
+}
+
 pub(super) fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
@@ -102,6 +122,10 @@ impl Editor {
                     }
                 }
                 let px = v.length().max(1.0);
+                let ring = (self.gizmo == GizmoMode::Rotate)
+                    .then(|| ring_hit(&proj, start.position, axis_dir, start_mouse, 0.25))
+                    .flatten()
+                    .map(|h| (h, 0.0));
                 let group = self.selection().into_iter().skip(1).filter_map(|o| self.world.get(o).map(|a| (o, a.transform))).collect();
                 self.checkpoint();
                 self.drag = Some(GizmoDrag {
@@ -113,6 +137,7 @@ impl Editor {
                     px_per_unit: px / g.length,
                     length: g.length,
                     axis_dir,
+                    ring,
                 });
             } else if hovered_axis.is_none() {
                 let start = ctx.input(|i| i.pointer.press_origin()).unwrap_or_default();
@@ -151,6 +176,16 @@ impl Editor {
                 let units = pixels / d.px_per_unit;
                 let snap = self.snap.active(&ctx).then_some(self.snap);
                 let mode = self.gizmo;
+                let deg = match d.ring {
+                    Some((h, prev)) => {
+                        let turn = ring_turn(&proj, d.start.position, d.axis_dir, h, m, prev);
+                        if let Some(r) = self.drag.as_mut().and_then(|x| x.ring.as_mut()) {
+                            r.1 = turn;
+                        }
+                        turn
+                    }
+                    None => pixels * 0.5,
+                };
                 if mode == GizmoMode::Pivot {
                     let edges = self.snap.edges != ctx.input(|i| i.modifiers.ctrl);
                     if let Some(a) = self.world.get_mut(id) {
@@ -169,7 +204,7 @@ impl Editor {
                 }
                 let mut now = None;
                 if let Some(a) = self.world.get_mut(id).filter(|_| mode != GizmoMode::Pivot) {
-                    apply_drag(&mut a.transform, &d, mode, units, pixels, snap, shift);
+                    apply_drag(&mut a.transform, &d, mode, units, deg, snap, shift);
                     now = Some(a.transform);
                 }
                 if let Some(now) = now {
@@ -261,7 +296,7 @@ impl Editor {
         for id in &selection {
             if let Some(a) = self.world.get(*id) {
                 draw_selection(&painter, &proj, a);
-                super::animation::draw_bones(&painter, &proj, a, None, false);
+                super::animation::draw_bones(&painter, &proj, a, &[], false);
             }
         }
         if self.gizmo == GizmoMode::Pivot && self.snap.edges {
@@ -487,7 +522,7 @@ fn nearest_spot(proj: &Projector, a: &Actor, t: &Transform, mouse: Pos2) -> Opti
         .map(|(p, _)| p)
 }
 
-fn apply_drag(t: &mut Transform, d: &GizmoDrag, mode: GizmoMode, units: f32, pixels: f32, snap: Option<super::Snap>, shift: bool) {
+fn apply_drag(t: &mut Transform, d: &GizmoDrag, mode: GizmoMode, units: f32, deg: f32, snap: Option<super::Snap>, shift: bool) {
     let i = d.axis;
     match mode {
         GizmoMode::Move => {
@@ -500,7 +535,7 @@ fn apply_drag(t: &mut Transform, d: &GizmoDrag, mode: GizmoMode, units: f32, pix
         }
         GizmoMode::Rotate => {
             let _ = i;
-            let mut deg = pixels * 0.5;
+            let mut deg = deg;
             if let Some(s) = snap {
                 deg = super::Snap::round(deg, s.angle);
             }

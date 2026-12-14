@@ -74,6 +74,7 @@ struct Audio {
     files: HashMap<String, Arc<[u8]>>,
     master: f32,
     music_volume: f32,
+    listener: Option<crate::math::Vec3>,
 }
 
 thread_local! {
@@ -158,6 +159,24 @@ fn with<R>(f: impl FnOnce(&mut Audio) -> R) -> R {
 
 pub fn play(path: &str, volume: f32, pitch: f32, looped: bool) -> Result<SoundId, String> {
     with(|a| a.start(path, volume, pitch, looped, 0.0, None, false))
+}
+
+pub fn set_listener(p: crate::math::Vec3) {
+    with(|a| a.listener = Some(p))
+}
+
+pub fn play_at(path: &str, at: crate::math::Vec3, volume: f32, pitch: f32, range: f32) -> Result<SoundId, String> {
+    let k = match with(|a| a.listener) {
+        Some(ear) if range > 0.0 => {
+            let k = (1.0 - ear.distance(at) / range).clamp(0.0, 1.0);
+            k * k
+        }
+        _ => 1.0,
+    };
+    if k <= 0.0 {
+        return Ok(0);
+    }
+    play(path, volume * k, pitch, false)
 }
 
 pub fn stop(id: SoundId, fade: f32) {

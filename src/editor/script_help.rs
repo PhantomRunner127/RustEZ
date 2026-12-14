@@ -135,6 +135,7 @@ set_color(1, 0, 0);                            // red"#,
             Text("Clip names ignore upper/lower case. Each call also takes an actor id first to control another actor: play_animation(door, \"Open\")."),
             Api("play_animation(\"Walk\")", "Start a clip from its beginning. Switching from another clip blends over the Crossfade time set in Details. Playing the clip that's already playing does nothing."),
             Api("play_animation(id, \"Walk\", 0.5)", "The same, with your own crossfade in seconds (0 = snap)."),
+            Api("transition_animation(\"Run\", 0.4), transition_animation(id, \"Run\", 0.4)", "Blend from whatever is playing into a clip over that many seconds, then keep playing it (0 = snap). Calling it again for the clip that is already playing does nothing, so it's safe to call every frame."),
             Api("stop_animation()", "Freeze on the current pose."),
             Api("set_animation_speed(2.0)", "1 is normal, 2 twice as fast, 0 pauses, negative plays backwards."),
             Api("is_animation_playing(), is_animation_playing(id, \"Jump\")", "Is a clip (or that clip) still playing? Clips without Loop stop at their end."),
@@ -146,9 +147,9 @@ set_color(1, 0, 0);                            // red"#,
                 r#"fn tick(dt) {
     // walk while moving, idle when still
     if velocity().length() > 0.5 {
-        play_animation(me(), "Walk", 0.2);
+        transition_animation("Walk", 0.2);
     } else {
-        play_animation(me(), "Idle", 0.3);
+        transition_animation("Idle", 0.3);
     }
 }
 
@@ -292,6 +293,7 @@ fn on_hit(other) {
             Text("No code: Place Actors > Audio > Sound (or drag a sound from the Content Browser into the level). Details > Sound picks the file, Volume, Pitch, Loop, Play on Start, Fade In, Music (keeps playing into the next level) and 3D Range (fades out with distance from the camera)."),
             Text("Paths are like \"Sounds/door.mp3\". Volumes: 0 = silent, 1 = as recorded. Fades are in seconds."),
             Api("play_sound(path), play_sound(path, volume), play_sound(path, volume, pitch)", "Plays a sound once. Returns its id (for stop_sound). pitch: 1 = normal, 2 = higher and faster."),
+            Api("play_sound_at(path, position), play_sound_at(path, position, volume, range), play_sound_at(path, position, volume, range, pitch)", "Plays a sound once from a spot in the world: quieter the farther the camera is, silent past range metres (20 if left out). Good for footsteps and impacts."),
             Api("stop_sound(id), stop_sound(id, fade)", "Stops a sound from play_sound."),
             Api("sound_playing(id)", "Is it still playing?"),
             Api("play_music(path), play_music(path, fade), play_music(path, fade, volume)", "Plays looping music, fading in; music already playing fades out at the same time. Music keeps playing when the level changes."),

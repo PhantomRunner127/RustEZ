@@ -793,7 +793,7 @@ impl Editor {
     }
 
     pub fn place_model(&mut self, path: &str, at: Option<Vec3>) {
-        let model = match Model::load(path) {
+        let mut model = match Model::load(path) {
             Ok(m) => m,
             Err(e) => {
                 self.world.log(format!("Couldn't load model: {e}"));
@@ -804,6 +804,11 @@ impl Editor {
         let (center, half) = model.bounds();
         let ground = at.unwrap_or_else(|| self.drop_point());
         let mut actor = Actor::cube(self.world.unique_name(&name));
+        if !model.clips.is_empty() {
+            let clips = std::mem::take(&mut model.clips);
+            let autoplay = clips[0].name.clone();
+            actor.animation = Some(crate::anim::AnimationComponent { clips, autoplay, ..Default::default() });
+        }
         actor.mesh.as_mut().unwrap().model = Some(model);
         actor.transform.position = ground + Vec3::new(-center.x, half.y - center.y, -center.z);
         self.checkpoint();
