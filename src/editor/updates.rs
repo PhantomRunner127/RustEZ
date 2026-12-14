@@ -69,7 +69,7 @@ impl Editor {
                 ui.label(RichText::new("RustEZ").size(28.0).strong());
                 ui.label(RichText::new(format!("Version {}", update::current())).size(16.0));
                 ui.add_space(6.0);
-                ui.label("A small and easy to use game engine built in Rust.");
+                ui.label("A lightweight, easy to use game engine built in Rust.");
                 ui.add_space(6.0);
                 if ui.link(update::repo_url()).clicked() {
                     super::script_help::open_url(&update::repo_url());

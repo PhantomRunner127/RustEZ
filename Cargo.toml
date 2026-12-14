@@ -1,6 +1,6 @@
 [package]
 name = "rustez"
-version = "0.0.3-beta"
+version = "0.0.4-beta"
 edition = "2024"
 description = "RustEZ - a small, easy game engine with an Unreal-style editor"
 license = "MIT"
