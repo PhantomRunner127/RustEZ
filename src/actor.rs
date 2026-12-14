@@ -66,6 +66,8 @@ pub struct MeshComponent {
     pub inside_tint: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub liquid: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub draw_distance: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::model::Model>,
 }
@@ -94,6 +96,7 @@ impl Default for MeshComponent {
             glass: 0.0,
             inside_tint: 0.0,
             liquid: 0.0,
+            draw_distance: 0.0,
             model: None,
         }
     }
@@ -118,6 +121,20 @@ pub struct LightComponent {
 impl Default for LightComponent {
     fn default() -> Self {
         Self { kind: LightKind::Point, color: Color::WHITE, intensity: 2.0, range: 10.0, shadows: true }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflectionProbe {
+    pub radius: f32,
+    pub resolution: u32,
+    pub refresh: f32,
+}
+
+impl Default for ReflectionProbe {
+    fn default() -> Self {
+        Self { radius: 12.0, resolution: 128, refresh: 0.0 }
     }
 }
 
@@ -243,6 +260,9 @@ pub struct ActorRuntime {
     pub land_speed: f32,
     pub was_grounded: bool,
     pub anim: crate::anim::AnimState,
+    pub emitter: crate::particles::Emitter,
+    pub ragdoll: Option<crate::ragdoll::Ragdoll>,
+    pub path: Option<(Vec3, Vec<Vec3>, f32)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -264,6 +284,12 @@ pub struct Actor {
     pub audio: Option<crate::audio::AudioComponent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub animation: Option<crate::anim::AnimationComponent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub particles: Option<crate::particles::ParticleComponent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<crate::terrain::TerrainComponent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<ReflectionProbe>,
     pub behaviors: Vec<Behavior>,
     pub scripts: Vec<String>,
     pub vars: BTreeMap<String, f32>,
@@ -287,6 +313,9 @@ impl Default for Actor {
             ui: None,
             audio: None,
             animation: None,
+            particles: None,
+            terrain: None,
+            probe: None,
             behaviors: Vec::new(),
             scripts: Vec::new(),
             vars: BTreeMap::new(),
@@ -459,6 +488,9 @@ impl Actor {
     }
 
     pub fn local_bounds(&self) -> (Vec3, Vec3) {
+        if let Some(t) = &self.terrain {
+            return t.bounds();
+        }
         match &self.mesh {
             Some(m) => match &m.model {
                 Some(model) => model.bounds(),
@@ -474,6 +506,15 @@ impl Actor {
         }
         if let Some(u) = &self.ui {
             return u.kind.name();
+        }
+        if self.terrain.is_some() {
+            return "Terrain";
+        }
+        if self.particles.is_some() && self.mesh.is_none() {
+            return "Particles";
+        }
+        if self.probe.is_some() && self.mesh.is_none() {
+            return "Reflection Probe";
         }
         if let Some(l) = &self.light {
             return match l.kind {
@@ -518,7 +559,71 @@ fn box_hit(o: Vec3, d: Vec3, he: Vec3) -> Option<f32> {
     (tmax >= tmin.max(0.0)).then_some(tmin.max(0.0))
 }
 
+fn box_hit_normal(o: Vec3, d: Vec3, he: Vec3) -> Option<(f32, Vec3)> {
+    let t = box_hit(o, d, he)?;
+    let p = o + d * t;
+    let r = p / he.max(Vec3::splat(1e-5));
+    let a = r.abs();
+    let n = if a.x >= a.y && a.x >= a.z {
+        Vec3::X * r.x.signum()
+    } else if a.y >= a.z {
+        Vec3::Y * r.y.signum()
+    } else {
+        Vec3::Z * r.z.signum()
+    };
+    Some((t, n))
+}
+
+fn sphere_hit(o: Vec3, d: Vec3, r: f32) -> Option<(f32, Vec3)> {
+    let a = d.length_squared().max(1e-12);
+    let b = o.dot(d);
+    let c = o.length_squared() - r * r;
+    let disc = b * b - a * c;
+    if disc < 0.0 {
+        return None;
+    }
+    let s = disc.sqrt();
+    let t = if (-b - s) / a >= 0.0 { (-b - s) / a } else { (-b + s) / a };
+    (t >= 0.0).then(|| (t, (o + d * t).normalize_or(Vec3::Y)))
+}
+
+pub fn ray_hit_normal(a: &Actor, origin: Vec3, dir: Vec3) -> Option<(f32, Vec3)> {
+    if let Some(hit) = crate::ragdoll::ray(a, origin, dir) {
+        return hit;
+    }
+    if a.terrain.is_some() {
+        return crate::terrain::ray(a, origin, dir);
+    }
+    let mesh = a.mesh.as_ref()?;
+    let m = a.transform.matrix();
+    let inv = m.inverse();
+    let o = inv.transform_point3(origin);
+    let d = inv.transform_vector3(dir);
+    let (t, n) = if let Some(model) = &mesh.model {
+        let (c, h) = model.bounds();
+        box_hit(o - c, d, h + Vec3::splat(1e-3))?;
+        let (f, t) = model.ray_pick(o, d)?;
+        (t, model.face_normal(f))
+    } else {
+        match mesh.shape {
+            Shape::Sphere => sphere_hit(o, d, 0.5)?,
+            _ => box_hit_normal(o, d, mesh.shape.half_extents().max(Vec3::splat(0.05)))?,
+        }
+    };
+    let mut wn = inv.transpose().transform_vector3(n).normalize_or(Vec3::Y);
+    if wn.dot(dir) > 0.0 && mesh.model.is_some() {
+        wn = -wn;
+    }
+    Some((t, wn))
+}
+
 pub fn ray_hit(a: &Actor, origin: Vec3, dir: Vec3) -> Option<f32> {
+    if let Some(hit) = crate::ragdoll::ray(a, origin, dir) {
+        return hit.map(|h| h.0);
+    }
+    if a.terrain.is_some() {
+        return crate::terrain::ray(a, origin, dir).map(|h| h.0);
+    }
     match &a.mesh {
         Some(mesh) => {
             let inv = a.transform.matrix().inverse();

@@ -642,6 +642,156 @@ fn make_engine() -> Engine {
         .register_fn("hide_banner", || with(|c| c.banner(None)))
         .register_fn("restart_level", || with(|c| c.restart_level()))
         .register_fn("load_level", |l: &str| with(|c| c.load_level(l)));
+
+    fn hit_map(h: Option<crate::world::RayHit>) -> rhai::Map {
+        let mut m = rhai::Map::new();
+        m.insert("hit".into(), Dynamic::from_bool(h.is_some()));
+        m.insert("actor".into(), Dynamic::from_int(some_id(h.map(|h| h.actor))));
+        m.insert("distance".into(), Dynamic::from_float(h.map_or(-1.0, |h| h.distance)));
+        m.insert("point".into(), Dynamic::from(h.map_or(Vec3::ZERO, |h| h.point)));
+        m.insert("normal".into(), Dynamic::from(h.map_or(Vec3::ZERO, |h| h.normal)));
+        m
+    }
+    fn cast(origin: Vec3, dir: Vec3, max: f32) -> rhai::Map {
+        hit_map(with(|c| c.world.raycast(origin, dir, max, &[c.id])))
+    }
+    e.register_fn("raycast", |o: Vec3, d: Vec3| cast(o, d, 1000.0))
+        .register_fn("raycast", |o: Vec3, d: Vec3, max: Dynamic| cast(o, d, num(&max)))
+        .register_fn("line_of_sight", |a: INT, b: INT| {
+            with(|c| {
+                let (Some(pa), Some(pb)) = (c.world.position(id(a)), c.world.position(id(b))) else { return false };
+                let d = pb - pa;
+                c.world.raycast(pa, d, d.length(), &[id(a), id(b)]).is_none()
+            })
+        })
+        .register_fn("ground_height", |p: Vec3| {
+            with(|c| c.world.raycast(p + Vec3::Y * 500.0, Vec3::NEG_Y, 2000.0, &[c.id]).map_or(f32::NEG_INFINITY, |h| h.point.y))
+        });
+
+    fn report_err(r: Result<(), String>) -> bool {
+        match r {
+            Ok(()) => true,
+            Err(e) => {
+                with(|c| c.world.print(e));
+                false
+            }
+        }
+    }
+    e.register_fn("save_game", |slot: &str| report_err(with(|c| Some(crate::save::save(c.world, slot))).unwrap_or(Ok(()))))
+        .register_fn("load_game", |slot: &str| {
+            if !crate::save::exists(slot) {
+                with(|c| c.world.print(format!("No saved game called '{slot}'")));
+                return false;
+            }
+            with(|c| c.world.pending_load = Some(slot.to_string()));
+            true
+        })
+        .register_fn("has_save", crate::save::exists)
+        .register_fn("delete_save", crate::save::delete)
+        .register_fn("save_slots", || crate::save::slots().into_iter().map(Dynamic::from).collect::<Array>())
+        .register_fn("save_value", |k: &str, v: Dynamic| report_err(crate::save::set_value(k, v.to_string())))
+        .register_fn("load_value", |k: &str, default: Dynamic| match crate::save::values().get(k) {
+            Some(s) => s.parse::<f32>().map(Dynamic::from_float).unwrap_or_else(|_| Dynamic::from(s.clone())),
+            None => default,
+        });
+
+    fn pad(name: &str) -> Option<crate::gamepad::Pad> {
+        let p = crate::gamepad::Pad::from_name(name);
+        if p.is_none() {
+            with(|c| c.world.print(format!("Unknown gamepad button '{name}'. Try A, B, X, Y, LB, RB, LT, RT, Start, Back, LS, RS, DpadUp...")));
+        }
+        p
+    }
+    e.register_fn("gamepad_connected", || with(|c| c.input.pad.connected))
+        .register_fn("gamepad_name", || with(|c| c.input.pad.name.clone()))
+        .register_fn("gamepad_down", |b: &str| pad(b).is_some_and(|b| with(|c| c.input.pad_down(b))))
+        .register_fn("gamepad_pressed", |b: &str| pad(b).is_some_and(|b| with(|c| c.input.pad_pressed(b))))
+        .register_fn("gamepad_stick", |s: &str| {
+            with(|c| {
+                let v = if s.eq_ignore_ascii_case("right") { c.input.pad.right } else { c.input.pad.left };
+                Vec3::new(v.x, v.y, 0.0)
+            })
+        })
+        .register_fn("gamepad_trigger", |s: &str| with(|c| if s.eq_ignore_ascii_case("left") { c.input.pad.left_trigger } else { c.input.pad.right_trigger }))
+        .register_fn("rumble", |s: Dynamic, secs: Dynamic| crate::gamepad::rumble(num(&s), num(&secs)));
+
+    fn spawn_fx(preset: &str, at: Vec3, seconds: f32) -> INT {
+        let Some(p) = crate::particles::ParticlePreset::from_name(preset) else {
+            with(|c| c.world.print(format!("spawn_particles: no preset '{preset}'. Try Smoke, Fire, Sparks, Dust, Rain, Snow, Explosion, Magic")));
+            return -1;
+        };
+        let comp = p.make();
+        let mut a = Actor::new(p.name()).at(at.x, at.y, at.z).collision(crate::actor::Collision::None);
+        let life = if !comp.looping { comp.lifetime * 1.3 + 0.3 } else { seconds };
+        if life > 0.0 {
+            a.behaviors.push(crate::behavior::Behavior::Lifetime { seconds: life });
+        }
+        a.particles = Some(comp);
+        with(|c| c.world.spawn(a).0 as INT)
+    }
+    e.register_fn("emit_particles", |n: INT| actor_mut(me(), |a| a.rt.emitter.burst(n.max(0) as u32)))
+        .register_fn("emit_particles", |i: INT, n: INT| actor_mut(i, |a| a.rt.emitter.burst(n.max(0) as u32)))
+        .register_fn("set_particles", |on: bool| actor_mut(me(), |a| a.particles.iter_mut().for_each(|p| p.enabled = on)))
+        .register_fn("set_particles", |i: INT, on: bool| actor_mut(i, |a| a.particles.iter_mut().for_each(|p| p.enabled = on)))
+        .register_fn("spawn_particles", |p: &str, at: Vec3| spawn_fx(p, at, 0.0))
+        .register_fn("spawn_particles", |p: &str, at: Vec3, secs: Dynamic| spawn_fx(p, at, num(&secs)));
+
+    fn walk(i: INT, to: Vec3, speed: f32) -> bool {
+        with(|c| {
+            let Some(from) = c.world.position(id(i)) else { return false };
+            let path = c.world.nav_path(from, to);
+            let ok = path.is_some();
+            if let Some(a) = c.world.get_mut(id(i)) {
+                a.rt.path = path.map(|p| (to, p, speed));
+            }
+            ok
+        })
+    }
+    e.register_fn("find_path", |from: Vec3, to: Vec3| with(|c| c.world.nav_path(from, to).unwrap_or_default().into_iter().map(Dynamic::from).collect::<Array>()))
+        .register_fn("walk_to", |to: Vec3, s: Dynamic| walk(me(), to, num(&s)))
+        .register_fn("walk_to", |i: INT, to: Vec3, s: Dynamic| walk(i, to, num(&s)))
+        .register_fn("stop_walking", || actor_mut(me(), |a| a.rt.path = None))
+        .register_fn("stop_walking", |i: INT| actor_mut(i, |a| a.rt.path = None))
+        .register_fn("is_walking", || actor(me(), |a| a.rt.path.is_some()))
+        .register_fn("is_walking", |i: INT| actor(i, |a| a.rt.path.is_some()));
+
+    fn decal(tex: &str, at: Vec3, normal: Vec3, size: f32, secs: f32) -> INT {
+        let n = normal.normalize_or(Vec3::Y);
+        let q = crate::math::Quat::from_rotation_arc(Vec3::Y, n);
+        let (y, x, z) = q.to_euler(crate::math::EulerRot::YXZ);
+        let p = at + n * 0.012;
+        let mut a = Actor::plane("Decal").at(p.x, p.y, p.z).rotated(x.to_degrees(), y.to_degrees(), z.to_degrees()).scaled(size, 1.0, size).collision(crate::actor::Collision::None).tag("Decal");
+        if let Some(m) = a.mesh.as_mut() {
+            m.texture = Some(tex.to_string());
+            m.color = Color::WHITE;
+            m.opacity = 0.99;
+            m.roughness = 0.9;
+        }
+        if secs > 0.0 {
+            a.behaviors.push(crate::behavior::Behavior::Lifetime { seconds: secs });
+        }
+        with(|c| c.world.spawn(a).0 as INT)
+    }
+    e.register_fn("spawn_decal", |t: &str, at: Vec3, n: Vec3, size: Dynamic| decal(t, at, n, num(&size), 0.0))
+        .register_fn("spawn_decal", |t: &str, at: Vec3, n: Vec3, size: Dynamic, secs: Dynamic| decal(t, at, n, num(&size), num(&secs)));
+
+    e.register_fn("ragdoll", || actor_mut(me(), |a| crate::ragdoll::start(a, Vec3::ZERO)))
+        .register_fn("ragdoll", |i: INT| actor_mut(i, |a| crate::ragdoll::start(a, Vec3::ZERO)))
+        .register_fn("ragdoll", |i: INT, push: Vec3| actor_mut(i, |a| crate::ragdoll::start(a, push)))
+        .register_fn("stop_ragdoll", || actor_mut(me(), crate::ragdoll::stop))
+        .register_fn("stop_ragdoll", |i: INT| actor_mut(i, crate::ragdoll::stop))
+        .register_fn("is_ragdoll", || actor(me(), |a| a.rt.ragdoll.is_some()))
+        .register_fn("is_ragdoll", |i: INT| actor(i, |a| a.rt.ragdoll.is_some()));
+
+    e.register_fn("set_animation_blend", |n: &str, w: Dynamic| actor_mut(me(), |a| a.rt.anim.blend = Some((n.to_string(), num(&w)))))
+        .register_fn("set_animation_blend", |i: INT, n: &str, w: Dynamic| actor_mut(i, |a| a.rt.anim.blend = Some((n.to_string(), num(&w)))))
+        .register_fn("clear_animation_blend", || actor_mut(me(), |a| a.rt.anim.blend = None))
+        .register_fn("clear_animation_blend", |i: INT| actor_mut(i, |a| a.rt.anim.blend = None));
+
+    e.register_fn("ui_value", || actor(me(), |a| a.ui.as_ref().map_or(0.0, |u| u.value)))
+        .register_fn("ui_value", |i: INT| actor(i, |a| a.ui.as_ref().map_or(0.0, |u| u.value)))
+        .register_fn("set_ui_value", |v: Dynamic| ui_mut(me(), |u| u.value = num(&v).clamp(0.0, 1.0)))
+        .register_fn("set_ui_value", |i: INT, v: Dynamic| ui_mut(i, |u| u.value = num(&v).clamp(0.0, 1.0)));
     e
 }
 

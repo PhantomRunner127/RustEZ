@@ -16,6 +16,9 @@ pub(super) fn actor_icon(a: &crate::actor::Actor) -> &'static str {
         "Image" => "🖼",
         "Panel" => "☐",
         "Sound" => "🔊",
+        "Terrain" => "⏶",
+        "Particles" => "♦",
+        "Reflection Probe" => "⚫",
         _ => "■",
     }
 }

@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +57,8 @@ struct Voice {
     fade_speed: f32,
     stop_after_fade: bool,
     owner: Option<ActorId>,
+    pan: Arc<AtomicU32>,
+    place: Option<(crate::math::Vec3, f32)>,
     is_music: bool,
 }
 
@@ -74,7 +77,7 @@ struct Audio {
     files: HashMap<String, Arc<[u8]>>,
     master: f32,
     music_volume: f32,
-    listener: Option<crate::math::Vec3>,
+    listener: Option<(crate::math::Vec3, crate::math::Vec3)>,
 }
 
 thread_local! {
@@ -111,10 +114,13 @@ impl Audio {
         let Some(mixer) = self.mixer() else { return Err("no sound device".into()) };
         let player = rodio::Player::connect_new(mixer);
         let data = Cursor::new(bytes);
+        let pan = Arc::new(AtomicU32::new(0f32.to_bits()));
         if looped {
-            player.append(rodio::Decoder::new_looped(data).map_err(|e| format!("Can't play {path}: {e}"))?);
+            let d = rodio::Decoder::new_looped(data).map_err(|e| format!("Can't play {path}: {e}"))?;
+            player.append(Panned::new(d, pan.clone()));
         } else {
-            player.append(rodio::Decoder::new(data).map_err(|e| format!("Can't play {path}: {e}"))?);
+            let d = rodio::Decoder::new(data).map_err(|e| format!("Can't play {path}: {e}"))?;
+            player.append(Panned::new(d, pan.clone()));
         }
         player.set_speed(pitch.clamp(0.1, 4.0));
         let fade = if fade_in > 0.0 { 0.0 } else { 1.0 };
@@ -127,6 +133,8 @@ impl Audio {
             fade_speed: if fade_in > 0.0 { 1.0 / fade_in } else { 0.0 },
             stop_after_fade: false,
             owner,
+            pan,
+            place: None,
             is_music,
         };
         voice.apply(self.master, self.music_volume);
@@ -153,6 +161,68 @@ impl Audio {
     }
 }
 
+
+struct Panned<S> {
+    src: S,
+    pan: Arc<AtomicU32>,
+    mono: bool,
+    held: Option<f32>,
+    chan: u16,
+    gains: (f32, f32),
+}
+
+impl<S: rodio::Source<Item = rodio::Sample>> Panned<S> {
+    fn new(src: S, pan: Arc<AtomicU32>) -> Self {
+        let mono = src.channels().get() == 1;
+        Panned { src, pan, mono, held: None, chan: 0, gains: (1.0, 1.0) }
+    }
+
+    fn refresh(&mut self) {
+        let p = f32::from_bits(self.pan.load(Ordering::Relaxed)).clamp(-1.0, 1.0);
+        self.gains = (1.0 - 0.75 * p.max(0.0), 1.0 - 0.75 * (-p).max(0.0));
+    }
+}
+
+impl<S: rodio::Source<Item = rodio::Sample>> Iterator for Panned<S> {
+    type Item = rodio::Sample;
+    fn next(&mut self) -> Option<rodio::Sample> {
+        if self.mono {
+            if let Some(s) = self.held.take() {
+                return Some(s * self.gains.1);
+            }
+            self.refresh();
+            let s = self.src.next()?;
+            self.held = Some(s);
+            return Some(s * self.gains.0);
+        }
+        let channels = self.src.channels().get();
+        let s = self.src.next()?;
+        if channels != 2 {
+            return Some(s);
+        }
+        if self.chan == 0 {
+            self.refresh();
+        }
+        let g = if self.chan == 0 { self.gains.0 } else { self.gains.1 };
+        self.chan = (self.chan + 1) % 2;
+        Some(s * g)
+    }
+}
+
+impl<S: rodio::Source<Item = rodio::Sample>> rodio::Source for Panned<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.src.current_span_len().map(|n| if self.mono { n * 2 } else { n })
+    }
+    fn channels(&self) -> rodio::ChannelCount {
+        if self.mono { rodio::ChannelCount::new(2).unwrap() } else { self.src.channels() }
+    }
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.src.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.src.total_duration()
+    }
+}
 fn with<R>(f: impl FnOnce(&mut Audio) -> R) -> R {
     AUDIO.with(|a| f(&mut a.borrow_mut()))
 }
@@ -161,22 +231,40 @@ pub fn play(path: &str, volume: f32, pitch: f32, looped: bool) -> Result<SoundId
     with(|a| a.start(path, volume, pitch, looped, 0.0, None, false))
 }
 
-pub fn set_listener(p: crate::math::Vec3) {
-    with(|a| a.listener = Some(p))
+pub fn set_listener(p: crate::math::Vec3, right: crate::math::Vec3) {
+    with(|a| a.listener = Some((p, right)))
+}
+
+fn spatial(listener: Option<(crate::math::Vec3, crate::math::Vec3)>, at: crate::math::Vec3, range: f32) -> (f32, f32) {
+    let Some((ear, right)) = listener else { return (1.0, 0.0) };
+    let to = at - ear;
+    let d = to.length();
+    let k = if range > 0.0 { (1.0 - d / range).clamp(0.0, 1.0) } else { 1.0 };
+    let pan = if d > 0.3 { (to / d).dot(right.normalize_or_zero()) * (d / 1.5).min(1.0) } else { 0.0 };
+    (k * k, pan)
 }
 
 pub fn play_at(path: &str, at: crate::math::Vec3, volume: f32, pitch: f32, range: f32) -> Result<SoundId, String> {
-    let k = match with(|a| a.listener) {
-        Some(ear) if range > 0.0 => {
-            let k = (1.0 - ear.distance(at) / range).clamp(0.0, 1.0);
-            k * k
+    with(|a| {
+        let id = a.start(path, volume, pitch, false, 0.0, None, false)?;
+        let (k, pan) = spatial(a.listener, at, range);
+        let (m, mv) = (a.master, a.music_volume);
+        if let Some(v) = a.voices.get_mut(&id) {
+            v.place = Some((at, range));
+            v.distance = k;
+            v.pan.store(pan.to_bits(), Ordering::Relaxed);
+            v.apply(m, mv);
         }
-        _ => 1.0,
-    };
-    if k <= 0.0 {
-        return Ok(0);
-    }
-    play(path, volume * k, pitch, false)
+        Ok(id)
+    })
+}
+
+pub fn set_actor_place(owner: ActorId, at: crate::math::Vec3, range: f32) {
+    with(|a| {
+        for v in a.voices.values_mut().filter(|v| v.owner == Some(owner) && !v.is_music) {
+            v.place = Some((at, range));
+        }
+    })
 }
 
 pub fn stop(id: SoundId, fade: f32) {
@@ -308,7 +396,14 @@ pub fn reload() {
 pub fn update(dt: f32) {
     with(|a| {
         let (m, mv) = (a.master, a.music_volume);
+        let listener = a.listener;
         a.voices.retain(|_, v| {
+            if let Some((at, range)) = v.place {
+                let (k, pan) = spatial(listener, at, range);
+                v.distance = k;
+                v.pan.store(pan.to_bits(), Ordering::Relaxed);
+                v.apply(m, mv);
+            }
             if v.fade != v.fade_to {
                 let step = v.fade_speed * dt;
                 v.fade = if v.fade < v.fade_to { (v.fade + step).min(v.fade_to) } else { (v.fade - step).max(v.fade_to) };

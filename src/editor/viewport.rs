@@ -88,6 +88,16 @@ impl Editor {
             self.pose_viewport(&ctx, &resp, rect, &painter);
             return;
         }
+        if let Some(brush) = self.brush {
+            let tid = self.selected.filter(|id| self.world.get(*id).is_some_and(|a| a.terrain.is_some()));
+            match tid {
+                Some(tid) if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) => {
+                    self.sculpt_viewport(&ctx, &resp, rect, &painter, tid, brush, dt);
+                    return;
+                }
+                _ => self.brush = None,
+            }
+        }
 
         let ui_rects = crate::ui_actor::draw_all(&painter, rect, &self.world, false);
         let ui_under = |m: Pos2| ui_rects.iter().rev().find(|(_, r)| r.contains(m)).map(|(id, _)| *id);
@@ -326,6 +336,51 @@ impl Editor {
         if self.world.actors.is_empty() {
             painter.text(rect.center(), Align2::CENTER_CENTER, "Empty level — add actors from the Place Actors panel", FontId::proportional(18.0), Color32::from_white_alpha(200));
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sculpt_viewport(&mut self, ctx: &egui::Context, resp: &egui::Response, rect: Rect, painter: &egui::Painter, tid: crate::actor::ActorId, brush: crate::terrain::Brush, dt: f32) {
+        let cam = self.cam.clone();
+        let proj = Projector { cam: &cam, rect };
+        painter.text(rect.center_top() + egui::vec2(0.0, 14.0), Align2::CENTER_TOP, format!("Sculpting: {} (Esc to stop)", brush.name()), FontId::proportional(14.0), Color32::from_rgb(255, 200, 90));
+        let Some(m) = ctx.input(|i| i.pointer.hover_pos()).filter(|m| rect.contains(*m)) else { return };
+        let (o, d) = proj.ray(m);
+        let Some(a) = self.world.get(tid) else { return };
+        let Some((t, _)) = crate::actor::ray_hit_normal(a, o, d) else { return };
+        let hit = o + d * t;
+        let tr = a.transform;
+        let size = self.brush_size.max(0.1);
+        let ring: Vec<Pos2> = (0..=40)
+            .filter_map(|i| {
+                let ang = i as f32 / 40.0 * std::f32::consts::TAU;
+                let p = hit + Vec3::new(ang.cos(), 0.0, ang.sin()) * size;
+                let y = crate::terrain::ground(a, p).map_or(hit.y, |g| g.0);
+                proj.to_screen(Vec3::new(p.x, y + 0.05, p.z))
+            })
+            .collect();
+        painter.add(egui::Shape::line(ring, Stroke::new(2.0f32, Color32::from_rgb(255, 200, 90))));
+        if let Some(c) = proj.to_screen(hit) {
+            painter.circle_filled(c, 3.0, Color32::from_rgb(255, 200, 90));
+        }
+        if resp.drag_started_by(egui::PointerButton::Primary) || resp.clicked_by(egui::PointerButton::Primary) {
+            self.checkpoint();
+        }
+        let held = ctx.input(|i| i.pointer.primary_down()) && (resp.dragged_by(egui::PointerButton::Primary) || resp.is_pointer_button_down_on());
+        if !held {
+            return;
+        }
+        let l = tr.matrix().inverse().transform_point3(hit);
+        let (sx, sy, sz) = (tr.scale.x.abs().max(1e-3), tr.scale.y.abs().max(1e-3), tr.scale.z.abs().max(1e-3));
+        let k = self.brush_strength * dt.clamp(0.0, 0.1);
+        let amount = match brush {
+            crate::terrain::Brush::Raise | crate::terrain::Brush::Lower => k * 6.0 / sy,
+            _ => k * 6.0,
+        };
+        if let Some(t) = self.world.get_mut(tid).and_then(|a| a.terrain.as_mut()) {
+            t.brush(l.x, l.z, size / sx, size / sz, amount, brush);
+            self.dirty = true;
+        }
+        ctx.request_repaint();
     }
 
     fn camera_controls(&mut self, ctx: &egui::Context, resp: &egui::Response, dt: f32) {

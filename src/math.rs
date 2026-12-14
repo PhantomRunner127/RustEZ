@@ -171,6 +171,10 @@ impl Color {
     pub fn scaled(self, k: f32) -> Self {
         Self::rgb(self.r * k, self.g * k, self.b * k)
     }
+
+    pub fn lerp(self, other: Color, t: f32) -> Self {
+        Self::rgb(self.r + (other.r - self.r) * t, self.g + (other.g - self.g) * t, self.b + (other.b - self.b) * t)
+    }
 }
 
 #[cfg(test)]

@@ -14,15 +14,31 @@ pub enum UiKind {
     Text,
     Image,
     Panel,
+    Button,
+    Slider,
+    Checkbox,
 }
 
 impl UiKind {
+    pub const ALL: [UiKind; 6] = [UiKind::Text, UiKind::Image, UiKind::Panel, UiKind::Button, UiKind::Slider, UiKind::Checkbox];
+
     pub fn name(self) -> &'static str {
         match self {
             UiKind::Text => "Text",
             UiKind::Image => "Image",
             UiKind::Panel => "Panel",
+            UiKind::Button => "Button",
+            UiKind::Slider => "Slider",
+            UiKind::Checkbox => "Checkbox",
         }
+    }
+
+    pub fn has_text(self) -> bool {
+        matches!(self, UiKind::Text | UiKind::Button | UiKind::Slider | UiKind::Checkbox)
+    }
+
+    pub fn is_widget(self) -> bool {
+        matches!(self, UiKind::Button | UiKind::Slider | UiKind::Checkbox)
     }
 }
 
@@ -105,6 +121,8 @@ pub struct UiComponent {
     pub layer: i32,
     pub blend: crate::ui_blend::BlendMode,
     pub show_in_editor: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub value: f32,
 }
 
 impl Default for UiComponent {
@@ -132,6 +150,7 @@ impl Default for UiComponent {
             layer: 0,
             blend: Default::default(),
             show_in_editor: true,
+            value: 0.0,
         }
     }
 }
@@ -142,6 +161,24 @@ impl UiComponent {
     }
     pub fn image() -> Self {
         UiComponent { kind: UiKind::Image, size: Vec2::new(200.0, 200.0), text: String::new(), ..Default::default() }
+    }
+    pub fn button(text: &str) -> Self {
+        UiComponent {
+            kind: UiKind::Button,
+            size: Vec2::new(320.0, 80.0),
+            text: text.into(),
+            font_size: 34.0,
+            color: Color::rgb(0.16, 0.2, 0.28),
+            opacity: 0.95,
+            corner_radius: 14.0,
+            ..Default::default()
+        }
+    }
+    pub fn slider(text: &str) -> Self {
+        UiComponent { kind: UiKind::Slider, size: Vec2::new(420.0, 28.0), text: text.into(), font_size: 28.0, color: Color::rgb(0.35, 0.6, 1.0), corner_radius: 14.0, value: 0.5, ..Default::default() }
+    }
+    pub fn checkbox(text: &str) -> Self {
+        UiComponent { kind: UiKind::Checkbox, size: Vec2::new(48.0, 48.0), text: text.into(), font_size: 30.0, color: Color::rgb(0.35, 0.6, 1.0), corner_radius: 8.0, ..Default::default() }
     }
     pub fn panel() -> Self {
         UiComponent {
@@ -212,6 +249,10 @@ impl UiComponent {
     }
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 pub fn screen_scale(screen: Rect) -> f32 {
     (screen.height() / REFERENCE_HEIGHT).max(0.05)
 }
@@ -249,7 +290,7 @@ pub fn place(world: &World, id: crate::actor::ActorId) -> Option<usize> {
     order(world).iter().position(|&i| i == id)
 }
 
-pub fn draw(p: &egui::Painter, screen: Rect, ui: &UiComponent, time: f32) -> Rect {
+pub fn draw(p: &egui::Painter, screen: Rect, ui: &UiComponent, time: f32, hot: bool) -> Rect {
     use crate::ui_blend::Quad;
     let scale = screen_scale(screen);
     let color = ui.color32();
@@ -271,6 +312,53 @@ pub fn draw(p: &egui::Painter, screen: Rect, ui: &UiComponent, time: f32) -> Rec
             }
             text(rect.min, color);
             rect
+        }
+        UiKind::Button => {
+            let rect = ui.rect(screen);
+            let lift = if hot { 1.3 } else { 1.0 };
+            let c = ui.color_f32();
+            let c = [(c[0] * lift).min(1.0), (c[1] * lift).min(1.0), (c[2] * lift).min(1.0), c[3]];
+            crate::ui_blend::paint(p, rect, Quad { texture: None, uv: Rect::ZERO, color: c, radius, angle: 0.0 }, ui.blend);
+            if hot {
+                p.rect_stroke(rect, radius, Stroke::new(2.0 * scale, Color32::from_white_alpha(150)), egui::StrokeKind::Inside);
+            }
+            let ink = Color32::from_white_alpha((255.0 * ui.opacity.clamp(0.0, 1.0)) as u8);
+            p.text(rect.center(), Align2::CENTER_CENTER, &ui.text, FontId::proportional((ui.font_size * scale).max(1.0)), ink);
+            rect
+        }
+        UiKind::Slider => {
+            let rect = ui.rect(screen);
+            let a = ui.opacity.clamp(0.0, 1.0);
+            let v = ui.value.clamp(0.0, 1.0);
+            let r = rect.height() * 0.5;
+            p.rect_filled(rect, r, Color32::from_white_alpha((50.0 * a) as u8));
+            let fill = Rect::from_min_max(rect.min, Pos2::new(rect.min.x + rect.width() * v, rect.max.y));
+            if fill.width() > 0.5 {
+                p.rect_filled(fill, r, color);
+            }
+            let knob = Pos2::new(rect.min.x + rect.width() * v, rect.center().y);
+            p.circle_filled(knob, r * if hot { 1.5 } else { 1.3 }, Color32::from_white_alpha((255.0 * a) as u8));
+            let mut hit = rect.expand(r);
+            if !ui.text.is_empty() {
+                let t = p.text(rect.left_top() - egui::vec2(0.0, 6.0 * scale), Align2::LEFT_BOTTOM, &ui.text, FontId::proportional((ui.font_size * scale).max(1.0)), Color32::from_white_alpha((255.0 * a) as u8));
+                hit = hit.union(t);
+            }
+            return hit;
+        }
+        UiKind::Checkbox => {
+            let rect = ui.rect(screen);
+            let a = ui.opacity.clamp(0.0, 1.0);
+            let fill = Color32::from_black_alpha((if hot { 170.0 } else { 120.0 } * a) as u8);
+            p.rect(rect, radius, fill, Stroke::new(2.5 * scale, color), egui::StrokeKind::Inside);
+            if ui.value >= 0.5 {
+                p.rect_filled(rect.shrink(rect.width() * 0.22), radius * 0.6, color);
+            }
+            let mut hit = rect;
+            if !ui.text.is_empty() {
+                let t = p.text(rect.right_center() + egui::vec2(14.0 * scale, 0.0), Align2::LEFT_CENTER, &ui.text, FontId::proportional((ui.font_size * scale).max(1.0)), Color32::from_white_alpha((255.0 * a) as u8));
+                hit = hit.union(t);
+            }
+            return hit;
         }
         UiKind::Panel => {
             let rect = ui.rect(screen);
@@ -334,7 +422,7 @@ pub fn record_hits(world: &mut World, view: Rect, hits: Vec<(crate::actor::Actor
 
 pub fn draw_all(p: &egui::Painter, screen: Rect, world: &World, playing: bool) -> Vec<(crate::actor::ActorId, Rect)> {
     let time = if playing { world.time } else { p.ctx().input(|i| i.time) as f32 };
-    visible(world, playing).into_iter().map(|a| (a.id, draw(p, screen, a.ui.as_ref().unwrap(), time))).collect()
+    visible(world, playing).into_iter().map(|a| (a.id, draw(p, screen, a.ui.as_ref().unwrap(), time, playing && (world.hovered == Some(a.id) || world.dragging == Some(a.id))))).collect()
 }
 
 #[cfg(test)]

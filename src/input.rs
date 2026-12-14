@@ -26,6 +26,7 @@ use crate::math::Vec2;
 pub enum Bind {
     Key(Key),
     Mouse(MouseButton),
+    Pad(crate::gamepad::Pad),
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,9 @@ pub struct Input {
     pub captured: bool,
     pub look: Vec2,
     actions: HashMap<String, Vec<Bind>>,
+    pub pad: crate::gamepad::PadState,
+    pad_prev: HashSet<crate::gamepad::Pad>,
+    pub pad_look: Vec2,
 }
 
 impl Default for Input {
@@ -61,6 +65,9 @@ impl Default for Input {
             captured: false,
             look: Vec2::ZERO,
             actions: HashMap::new(),
+            pad: Default::default(),
+            pad_prev: HashSet::new(),
+            pad_look: Vec2::ZERO,
         };
         use Bind::*;
         i.bind("MoveForward", Key(self::Key::W));
@@ -75,6 +82,14 @@ impl Default for Input {
         i.bind("Fire", Mouse(MouseButton::Left));
         i.bind("Fire", Key(self::Key::F));
         i.bind("Interact", Key(self::Key::E));
+        use crate::gamepad::Pad as P;
+        i.bind("Jump", Pad(P::South));
+        i.bind("Fire", Pad(P::RightTrigger));
+        i.bind("Interact", Pad(P::West));
+        i.bind("MoveForward", Pad(P::Up));
+        i.bind("MoveBack", Pad(P::Down));
+        i.bind("MoveLeft", Pad(P::Left));
+        i.bind("MoveRight", Pad(P::Right));
         i
     }
 }
@@ -125,6 +140,7 @@ impl Input {
             binds.iter().any(|b| match b {
                 Bind::Key(k) => self.key_down(*k),
                 Bind::Mouse(m) => self.mouse_down(*m),
+                Bind::Pad(p) => self.pad.down.contains(p),
             })
         })
     }
@@ -134,12 +150,48 @@ impl Input {
             binds.iter().any(|b| match b {
                 Bind::Key(k) => self.key_pressed(*k),
                 Bind::Mouse(m) => self.mouse_pressed(*m),
+                Bind::Pad(p) => self.pad_pressed(*p),
             })
         })
     }
 
     pub fn axis(&self, negative: &str, positive: &str) -> f32 {
-        (self.action_down(positive) as i32 - self.action_down(negative) as i32) as f32
+        let keys = (self.action_down(positive) as i32 - self.action_down(negative) as i32) as f32;
+        (keys + self.analog(positive) - self.analog(negative)).clamp(-1.0, 1.0)
+    }
+
+    pub fn analog(&self, action: &str) -> f32 {
+        let s = self.pad.left;
+        match action {
+            "MoveForward" => s.y.max(0.0),
+            "MoveBack" => (-s.y).max(0.0),
+            "MoveRight" => s.x.max(0.0),
+            "MoveLeft" => (-s.x).max(0.0),
+            _ => 0.0,
+        }
+    }
+
+    pub fn pad_down(&self, p: crate::gamepad::Pad) -> bool {
+        self.pad.down.contains(&p)
+    }
+
+    pub fn pad_pressed(&self, p: crate::gamepad::Pad) -> bool {
+        self.pad.down.contains(&p) && !self.pad_prev.contains(&p)
+    }
+
+    pub fn poll_gamepad(&mut self, dt: f32) {
+        use crate::gamepad::Pad;
+        self.pad_prev = std::mem::take(&mut self.pad.down);
+        self.pad = crate::gamepad::poll();
+        let r = self.pad.right;
+        let rate = 200.0 * dt.clamp(0.0, 0.1);
+        self.pad_look = Vec2::new(r.x * rate * r.length().max(0.4), -r.y * rate * 0.75 * r.length().max(0.4));
+        if self.pad.down.contains(&Pad::LeftStick) {
+            self.shift = true;
+        }
+        if self.pad.down.contains(&Pad::East) {
+            self.ctrl = true;
+        }
     }
 
     pub fn actions(&self) -> &HashMap<String, Vec<Bind>> {
@@ -196,6 +248,13 @@ impl Input {
                 self.mouse_pos = Vec2::new(p.x, p.y) - origin;
             }
             self.scroll = i.smooth_scroll_delta.y;
+        }
+        if keyboard && i.focused {
+            self.poll_gamepad(i.stable_dt);
+        } else {
+            self.pad = Default::default();
+            self.pad_prev.clear();
+            self.pad_look = Vec2::ZERO;
         }
     }
 }

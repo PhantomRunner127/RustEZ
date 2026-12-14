@@ -253,7 +253,8 @@ for enemy in find_tagged("Enemy") {
     Topic {
         title: "UI: text, images, panels",
         items: &[
-            Text("Place Actors > UI adds flat things drawn over the game: Text, Image and Panel (a colored box for backgrounds and bars). Drag them in the viewport to move them; Details sets the text, image, size, color, anchor and layer."),
+            Text("Place Actors > UI adds flat things drawn over the game: Text, Image, Panel (a colored box for backgrounds and bars), Button, Slider and Checkbox. Drag them in the viewport to move them; Details sets the text, image, size, color, anchor and layer."),
+            Api("ui_value(id), set_ui_value(id, v)", "A Slider's position (0 to 1) or a Checkbox (1 = ticked). Buttons call on_click in their own script. The cursor must be showing (show_cursor())."),
             Text("Sizes are pixels on a 1080p screen and scale with the window. The anchor pins it to a corner, an edge or the center, so it stays there at any size."),
             Api("set_text(id, \"Score: \" + score())", "Change a Text's words (numbers work too). get_text(id) reads them."),
             Api("hide(id), show(id)", "Hide or show it. Tick Hidden at Start in Details to keep it hidden until show()."),
@@ -367,6 +368,75 @@ fn tick(dt) {
         ],
     },
     Topic {
+        title: "Raycasts & line of sight",
+        items: &[
+            Text("Shoot an invisible line and find the first thing it hits. It skips the actor running the script."),
+            Api("raycast(from, direction), raycast(from, direction, max)", "Returns a map: hit (true/false), actor (id or -1), distance, point (Vec3) and normal (which way the surface faces)."),
+            Code(
+                r#"fn tick(dt) {
+    if action_pressed("Fire") {
+        let h = raycast(position(), forward(), 50);
+        if h.hit {
+            spawn_decal("Textures/bullet_hole", h.point, h.normal, 0.3, 20);
+            spawn_particles("Sparks", h.point, 0.2);
+        }
+    }
+}"#,
+            ),
+            Api("line_of_sight(a, b)", "true if nothing solid is between actor a and actor b."),
+            Api("ground_height(point)", "The height of whatever is below that point (terrain, floors)."),
+        ],
+    },
+    Topic {
+        title: "Saving & loading",
+        items: &[
+            Text("Saves go in your user folder (Saves/), one file per slot name."),
+            Api("save_game(slot)", "Saves the score, globals and every actor (where they are, their vars, hidden or not)."),
+            Api("load_game(slot)", "Loads it on the next frame, switching level first if needed. Returns false if there's no such save."),
+            Api("has_save(slot), delete_save(slot), save_slots()", "Check, delete or list saves."),
+            Api("save_value(key, value), load_value(key, default)", "Keep one setting or number forever, e.g. save_value(\"volume\", 0.8)."),
+        ],
+    },
+    Topic {
+        title: "Gamepad",
+        items: &[
+            Text("Xbox, PlayStation and most other controllers work without setup. The left stick moves, A jumps, RT fires, X interacts, the right stick looks around, clicking the left stick sprints, B crouches, Start pauses."),
+            Api("gamepad_connected(), gamepad_name()", "Is one plugged in, and what it's called."),
+            Api("gamepad_down(button), gamepad_pressed(button)", "Buttons: A, B, X, Y, LB, RB, LT, RT, Start, Back, LS, RS, DpadUp, DpadDown, DpadLeft, DpadRight."),
+            Api("gamepad_stick(\"left\" or \"right\")", "A Vec3 with x and y from -1 to 1."),
+            Api("gamepad_trigger(\"left\" or \"right\")", "How far the trigger is pressed, 0 to 1."),
+            Api("rumble(strength, seconds)", "Shakes the controller, if it can."),
+            Text("action_down(\"Jump\") and the other actions already include the gamepad buttons."),
+        ],
+    },
+    Topic {
+        title: "Particles & decals",
+        items: &[
+            Api("spawn_particles(preset, point), spawn_particles(preset, point, seconds)", "Presets: Smoke, Fire, Sparks, Dust, Rain, Snow, Explosion, Magic. Returns its id. Explosion removes itself; give the others seconds or they keep going."),
+            Api("emit_particles(count), emit_particles(id, count)", "A burst of particles right now."),
+            Api("set_particles(on), set_particles(id, on)", "Start or stop it emitting."),
+            Api("spawn_decal(texture, point, normal, size), spawn_decal(..., seconds)", "Sticks an image flat on a surface, like a bullet hole or a splat. Use a PNG with see-through parts."),
+        ],
+    },
+    Topic {
+        title: "Pathfinding",
+        items: &[
+            Text("Walks around walls and up small steps. The Follow Player behavior can do it too (Find Path)."),
+            Api("walk_to(point, speed), walk_to(id, point, speed)", "Starts walking there. Returns false if there's no way."),
+            Api("is_walking(), stop_walking()", "Still on the way? Stop now."),
+            Api("find_path(from, to)", "The list of points of the path, if you want to move along it yourself."),
+        ],
+    },
+    Topic {
+        title: "Ragdolls & animation blending",
+        items: &[
+            Api("ragdoll(), ragdoll(id), ragdoll(id, push)", "Goes limp and falls. Rigged meshes flop bone by bone; others topple over. push is a Vec3 to knock it."),
+            Api("stop_ragdoll(), is_ragdoll()", "Stand back up (pose resets)."),
+            Api("set_animation_blend(clip, weight)", "Mixes a second clip over the playing one, 0 to 1, kept in step. Walk + run: set_animation_blend(\"Run\", speed / 10)."),
+            Api("clear_animation_blend()", "Back to just the playing clip."),
+        ],
+    },
+    Topic {
         title: "Score, HUD & messages",
         items: &[
             Api("print(\"Hello\")", "A message on screen for a few seconds (and in the Output Log)."),
@@ -386,7 +456,7 @@ fn tick(dt) {
             Api("Bob { height, speed }", "Floats up and down."),
             Api("MoveBackAndForth { offset, seconds }", "Moving platforms, doors, elevators."),
             Api("PlayerMovement", "WASD / arrows + Space, Shift sprints, Ctrl or C crouches. Makes the actor the player."),
-            Api("FollowPlayer { speed, range }", "Walks toward the player when close."),
+            Api("FollowPlayer { speed, range, pathfind }", "Walks toward the player when close. pathfind walks around walls."),
             Api("Pickup { points }", "Collected by the player: adds score and disappears."),
             Api("Hazard", "Touching it sends the player back to the start."),
             Api("Goal { message, next_level }", "Touching it finishes the level. Set Next Level to move on to another level."),

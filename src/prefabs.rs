@@ -36,10 +36,48 @@ pub fn builtin() -> Vec<(&'static str, &'static str, PrefabFn)> {
         ("Image", "UI", || Actor::new("Image").with_ui(UiComponent::image())),
         ("Panel", "UI", || Actor::new("Panel").with_ui(UiComponent::panel())),
         ("Sound", "Audio", || Actor::new("Sound").with_audio(crate::audio::AudioComponent::default())),
+        ("Button", "UI", || Actor::new("Button").with_ui(UiComponent::button("Button"))),
+        ("Slider", "UI", || Actor::new("Slider").with_ui(UiComponent::slider("Volume"))),
+        ("Checkbox", "UI", || Actor::new("Checkbox").with_ui(UiComponent::checkbox("Option"))),
+        ("Terrain", "Basic", terrain),
+        ("Reflection Probe", "Lights", || {
+            let mut a = Actor::new("Reflection Probe").collision(Collision::None);
+            a.probe = Some(ReflectionProbe::default());
+            a
+        }),
+        ("Smoke", "Effects", || particles(crate::particles::ParticlePreset::Smoke)),
+        ("Fire", "Effects", || particles(crate::particles::ParticlePreset::Fire)),
+        ("Sparks", "Effects", || particles(crate::particles::ParticlePreset::Sparks)),
+        ("Dust", "Effects", || particles(crate::particles::ParticlePreset::Dust)),
+        ("Rain", "Effects", || particles(crate::particles::ParticlePreset::Rain)),
+        ("Snow", "Effects", || particles(crate::particles::ParticlePreset::Snow)),
+        ("Explosion", "Effects", || particles(crate::particles::ParticlePreset::Explosion)),
+        ("Magic", "Effects", || particles(crate::particles::ParticlePreset::Magic)),
         ("Camera", "Gameplay", || {
             Actor::new("Camera").with_camera(CameraComponent { mode: CameraMode::Attached, ..Default::default() })
         }),
     ]
+}
+
+pub fn particles(p: crate::particles::ParticlePreset) -> Actor {
+    let mut a = Actor::new(p.name()).collision(Collision::None);
+    let mut c = p.make();
+    if !c.looping {
+        c.looping = true;
+        c.rate = 0.0;
+    }
+    a.particles = Some(c);
+    a
+}
+
+pub fn terrain() -> Actor {
+    let mut a = Actor::plane("Terrain").scaled(60.0, 1.0, 60.0).color(Color::rgb(0.36, 0.52, 0.26));
+    if let Some(m) = a.mesh.as_mut() {
+        m.texture_size = 4.0;
+        m.roughness = 0.95;
+    }
+    a.terrain = Some(Default::default());
+    a
 }
 
 pub fn player() -> Actor {
@@ -79,7 +117,7 @@ pub fn enemy() -> Actor {
         .color(Color::RED)
         .glow(0.1)
         .with_physics()
-        .behavior(Behavior::FollowPlayer { speed: 3.0, range: 12.0 })
+        .behavior(Behavior::FollowPlayer { speed: 3.0, range: 12.0, pathfind: true })
         .behavior(Behavior::Hazard)
 }
 

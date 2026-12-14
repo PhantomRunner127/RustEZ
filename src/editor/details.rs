@@ -444,7 +444,7 @@ impl Editor {
                     ui.checkbox(&mut c.music, "");
                     ui.end_row();
                     ui.add_enabled_ui(!c.music, |ui| {
-                        ui.label("3D Range").on_hover_text("0: heard the same everywhere. Above 0: loud up close, fading to silence this many meters from the camera.")
+                        ui.label("3D Range").on_hover_text("0: heard the same everywhere. Above 0: loud up close, fading to silence this many meters from the camera, and coming from its side (left or right speaker).")
                     });
                     ui.add_enabled_ui(!c.music, |ui| {
                         ui.add(egui::DragValue::new(&mut c.range).range(0.0..=10000.0).speed(0.2).suffix(" m"))
@@ -457,6 +457,172 @@ impl Editor {
             }
         }
 
+        if let Some(p) = &mut a.particles {
+            let removed = section(ui, "Particles", true, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Preset");
+                    for pre in crate::particles::ParticlePreset::ALL {
+                        if ui.small_button(pre.name()).clicked() {
+                            *p = pre.make();
+                        }
+                    }
+                });
+                grid(("particles", id), ui, |ui| {
+                    ui.label("On").on_hover_text("Scripts: set_particles(false) stops it, emit_particles(30) fires a burst.");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut p.enabled, "Emitting");
+                        ui.checkbox(&mut p.looping, "Keep going");
+                        ui.checkbox(&mut p.glow, "Glow").on_hover_text("Bright, adds light where it overlaps (fire, sparks, magic)");
+                    });
+                    ui.end_row();
+                    ui.label("Per Second");
+                    drag(ui, &mut p.rate, 0.5, 0.0, 5000.0);
+                    ui.end_row();
+                    ui.label("Burst").on_hover_text("How many come out at once when play starts");
+                    ui.add(egui::DragValue::new(&mut p.burst).range(0..=5000));
+                    ui.end_row();
+                    ui.label("Lifetime");
+                    ui.add(egui::DragValue::new(&mut p.lifetime).range(0.05..=60.0).speed(0.05).suffix(" s"));
+                    ui.end_row();
+                    ui.label("Speed");
+                    drag(ui, &mut p.speed, 0.05, 0.0, 200.0);
+                    ui.end_row();
+                    ui.label("Direction");
+                    vec3_row(ui, &mut p.direction, 0.02);
+                    ui.end_row();
+                    ui.label("Spread").on_hover_text("0 = straight out, 180 = every direction");
+                    ui.add(egui::Slider::new(&mut p.spread, 0.0..=180.0).suffix("°"));
+                    ui.end_row();
+                    ui.label("Gravity").on_hover_text("Negative floats up like smoke");
+                    drag(ui, &mut p.gravity, 0.05, -50.0, 50.0);
+                    ui.end_row();
+                    ui.label("Drag");
+                    drag(ui, &mut p.drag, 0.02, 0.0, 20.0);
+                    ui.end_row();
+                    ui.label("Wobble");
+                    drag(ui, &mut p.wobble, 0.02, 0.0, 10.0);
+                    ui.end_row();
+                    ui.label("Size");
+                    ui.horizontal(|ui| {
+                        drag(ui, &mut p.size, 0.01, 0.0, 50.0);
+                        ui.label(RichText::new("to").weak());
+                        drag(ui, &mut p.end_size, 0.01, 0.0, 50.0);
+                    });
+                    ui.end_row();
+                    ui.label("Streaks").on_hover_text("Stretches each one along its movement (rain)");
+                    drag(ui, &mut p.stretch, 0.1, 0.0, 50.0);
+                    ui.end_row();
+                    ui.label("Color");
+                    color_row(ui, &mut p.color);
+                    ui.end_row();
+                    ui.label("Fades To");
+                    color_row(ui, &mut p.end_color);
+                    ui.end_row();
+                    ui.label("Opacity");
+                    slider(ui, &mut p.opacity, 0.0, 1.0);
+                    ui.end_row();
+                    ui.label("Spawn Area").on_hover_text("Half size of the box they appear in");
+                    vec3_row(ui, &mut p.area, 0.05);
+                    ui.end_row();
+                    ui.label("Max Alive");
+                    ui.add(egui::DragValue::new(&mut p.max).range(1..=20000));
+                    ui.end_row();
+                    ui.label("Follow Actor").on_hover_text("On: they move with the actor. Off: they stay where they were made (a trail).");
+                    ui.checkbox(&mut p.local, "");
+                    ui.end_row();
+                });
+            });
+            if removed {
+                a.particles = None;
+            }
+        }
+
+        if let Some(t) = &mut a.terrain {
+            let brush = &mut self.brush;
+            let (size, strength) = (&mut self.brush_size, &mut self.brush_strength);
+            let removed = section(ui, "Terrain", true, |ui| {
+                ui.label(RichText::new("Size it with Scale (X and Z). Pick a brush, then click and drag on the terrain in the viewport.").weak().small());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Sculpt");
+                    if ui.selectable_label(brush.is_none(), "Off").clicked() {
+                        *brush = None;
+                    }
+                    for b in crate::terrain::Brush::ALL {
+                        if ui.selectable_label(*brush == Some(b), b.name()).clicked() {
+                            *brush = Some(b);
+                        }
+                    }
+                });
+                grid(("terrain", id), ui, |ui| {
+                    ui.label("Brush Size");
+                    ui.add(egui::DragValue::new(size).range(0.5..=200.0).speed(0.1).suffix(" m"));
+                    ui.end_row();
+                    ui.label("Brush Strength");
+                    slider(ui, strength, 0.02, 2.0);
+                    ui.end_row();
+                    ui.label("Hills");
+                    drag(ui, &mut t.hills, 0.1, 0.0, 200.0);
+                    ui.end_row();
+                    ui.label("Bumpiness");
+                    slider(ui, &mut t.bumps, 0.0, 2.0);
+                    ui.end_row();
+                    ui.label("Flat Middle").on_hover_text("Keeps the center flat so there's room to build");
+                    slider(ui, &mut t.flat_middle, 0.0, 0.5);
+                    ui.end_row();
+                    ui.label("Seed");
+                    ui.add(egui::DragValue::new(&mut t.seed));
+                    ui.end_row();
+                    ui.label("Detail").on_hover_text("Grid points per side. More = smoother but slower. Changing it rebuilds the hills.");
+                    let mut res = t.resolution;
+                    if ui.add(egui::DragValue::new(&mut res).range(16..=256)).changed() {
+                        t.resolution = res;
+                        t.generate();
+                    }
+                    ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("⟳ Make Hills").on_hover_text("Rebuilds the whole terrain from Hills, Bumpiness, Flat Middle and Seed. Sculpting is lost.").clicked() {
+                        t.generate();
+                    }
+                    if ui.button("New Seed").clicked() {
+                        t.seed = t.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000;
+                        t.generate();
+                    }
+                    if ui.button("Flatten All").clicked() {
+                        t.flatten();
+                    }
+                });
+            });
+            if removed {
+                a.terrain = None;
+                self.brush = None;
+            }
+        }
+
+        if let Some(p) = &mut a.probe {
+            let removed = section(ui, "Reflection Probe", true, |ui| {
+                ui.label(RichText::new("Takes a 360° picture of the level here. Shiny and metal things nearby reflect it instead of the sky, when the camera is inside its radius.").weak().small());
+                grid(("probe", id), ui, |ui| {
+                    ui.label("Radius");
+                    ui.add(egui::DragValue::new(&mut p.radius).range(0.5..=10000.0).speed(0.2).suffix(" m"));
+                    ui.end_row();
+                    ui.label("Quality");
+                    egui::ComboBox::from_id_salt(("probe_res", id)).selected_text(format!("{} px", p.resolution)).show_ui(ui, |ui| {
+                        for r in [64u32, 128, 256, 512] {
+                            ui.selectable_value(&mut p.resolution, r, format!("{r} px"));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Refresh").on_hover_text("0: takes the picture once (and again when moved). Above 0: retakes it this often, for things that move. Slower.");
+                    ui.add(egui::DragValue::new(&mut p.refresh).range(0.0..=60.0).speed(0.05).suffix(" s"));
+                    ui.end_row();
+                });
+            });
+            if removed {
+                a.probe = None;
+            }
+        }
+
         if let Some(u) = &mut a.ui {
             use crate::ui_actor::{Anchor, UiKind};
             let removed = section(ui, &format!("UI {}", u.kind.name()), true, |ui| {
@@ -464,12 +630,12 @@ impl Editor {
                 grid(("ui", id), ui, |ui| {
                     ui.label("Type");
                     ui.horizontal(|ui| {
-                        for k in [UiKind::Text, UiKind::Image, UiKind::Panel] {
+                        for k in UiKind::ALL {
                             ui.selectable_value(&mut u.kind, k, k.name());
                         }
                     });
                     ui.end_row();
-                    if u.kind == UiKind::Text {
+                    if u.kind.has_text() {
                         ui.label("Text").on_hover_text("Scripts can change it: set_text(\"Score: \" + score())");
                         ui.add(egui::TextEdit::multiline(&mut u.text).desired_rows(2).desired_width(f32::INFINITY));
                         ui.end_row();
@@ -478,6 +644,18 @@ impl Editor {
                         ui.end_row();
                         ui.label("Shadow");
                         ui.checkbox(&mut u.shadow, "");
+                        ui.end_row();
+                    }
+                    if u.kind.is_widget() {
+                        ui.label(if u.kind == UiKind::Checkbox { "Checked" } else { "Value" }).on_hover_text("Scripts read it with ui_value(find(\"Name\")) and change it with set_ui_value.");
+                        if u.kind == UiKind::Checkbox {
+                            let mut on = u.value >= 0.5;
+                            if ui.checkbox(&mut on, "").changed() {
+                                u.value = if on { 1.0 } else { 0.0 };
+                            }
+                        } else {
+                            ui.add(egui::Slider::new(&mut u.value, 0.0..=1.0));
+                        }
                         ui.end_row();
                     }
                     if u.kind == UiKind::Image {
@@ -561,7 +739,7 @@ impl Editor {
                         });
                         ui.end_row();
                     }
-                    if u.kind == UiKind::Panel {
+                    if matches!(u.kind, UiKind::Panel | UiKind::Button | UiKind::Slider) {
                         ui.label("Corner Radius");
                         drag(ui, &mut u.corner_radius, 0.5, 0.0, 500.0);
                         ui.end_row();
@@ -793,6 +971,9 @@ impl Editor {
                     ui.end_row();
                     ui.label("Liquid").on_hover_text("Fills this shape with realistic liquid instead of drawing a surface:\nlight bends through it, it gets deeper in color the thicker it is,\nthe top ripples and reflects, and light shafts and specks drift inside.\nColor = what the liquid lets through. Higher = murkier. Works for Cube, Cylinder and Sphere.\nNeeds Post Processing (World Settings); without it, it shows as a see-through mesh. 0 = off.");
                     slider(ui, &mut m.liquid, 0.0, 3.0);
+                    ui.end_row();
+                    ui.label("Draw Distance").on_hover_text("While playing, the mesh isn't drawn farther than this from the camera. Saves time in big levels. 0 = always drawn.\nRound shapes also switch to a simpler mesh by themselves when they're small on screen.");
+                    ui.add(egui::DragValue::new(&mut m.draw_distance).range(0.0..=100000.0).speed(0.5).suffix(" m"));
                     ui.end_row();
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -1071,6 +1252,14 @@ impl Editor {
                     a.audio = Some(crate::audio::AudioComponent::default());
                     ui.close();
                 }
+                if a.particles.is_none() && ui.button("Particles").on_hover_text("Smoke, fire, sparks, rain...").clicked() {
+                    a.particles = Some(Default::default());
+                    ui.close();
+                }
+                if a.probe.is_none() && ui.button("Reflection Probe").clicked() {
+                    a.probe = Some(Default::default());
+                    ui.close();
+                }
                 if a.camera.is_none() && ui.button("Camera").clicked() {
                     a.camera = Some(CameraComponent::default());
                     ui.close();
@@ -1201,12 +1390,15 @@ fn behavior_ui(ui: &mut egui::Ui, b: &mut Behavior, prefabs: &[String], salt: (A
             ui.add(egui::DragValue::new(crouch).speed(0.01).range(0.05..=1.0).prefix("x "));
             ui.end_row();
         }
-        Behavior::FollowPlayer { speed, range } => {
+        Behavior::FollowPlayer { speed, range, pathfind } => {
             ui.label("Speed");
             drag(ui, speed, 0.05, 0.0, 100.0);
             ui.end_row();
             ui.label("Range");
             drag(ui, range, 0.1, 0.0, 1000.0);
+            ui.end_row();
+            ui.label("Find Path").on_hover_text("Walks around walls and up small steps instead of straight at the player.");
+            ui.checkbox(pathfind, "Walk around walls");
             ui.end_row();
         }
         Behavior::Pickup { points } => {

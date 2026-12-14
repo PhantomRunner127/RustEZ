@@ -253,6 +253,9 @@ pub struct World {
     pub view_size: crate::math::Vec2,
     pub hovered: Option<ActorId>,
     pub cursor_override: Option<bool>,
+    pub pending_load: Option<String>,
+    pub dragging: Option<ActorId>,
+    pub nav: Option<crate::nav::NavGrid>,
 }
 
 impl World {
@@ -385,6 +388,31 @@ impl World {
         (2..).map(|i| format!("{base} {i}")).find(|n| self.actors.iter().all(|a| &a.name != n)).unwrap()
     }
 
+    pub fn raycast(&self, origin: Vec3, dir: Vec3, max: f32, ignore: &[ActorId]) -> Option<RayHit> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        self.actors
+            .iter()
+            .filter(|a| !ignore.contains(&a.id) && !a.rt.pending_destroy && !a.is_template() && a.ui.is_none())
+            .filter(|a| a.collision != Collision::None && (a.mesh.is_some() || a.terrain.is_some()))
+            .filter_map(|a| crate::actor::ray_hit_normal(a, origin, dir).map(|(t, n)| (a.id, t, n)))
+            .filter(|h| h.1 <= max)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(actor, distance, normal)| RayHit { actor, distance, point: origin + dir * distance, normal })
+    }
+
+    pub fn nav_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        let fits = self.nav.as_ref().is_some_and(|g| g.covers(from) && g.covers(to));
+        if !fits {
+            let mid = (from + to) * 0.5;
+            let r = (from.distance(to) * 0.5 + 40.0).max(60.0);
+            self.nav = Some(crate::nav::NavGrid::build(self, mid, r));
+        }
+        self.nav.as_ref()?.path(from, to)
+    }
+
     pub fn request_level(&mut self, level: &str, delay: f32) {
         self.level_requested = Some((level.trim().to_string(), self.time + delay.max(0.0)));
     }
@@ -403,8 +431,17 @@ impl World {
         self.banner = None;
         self.restart_requested = false;
         self.level_requested = None;
+        self.nav = None;
         for a in &mut self.actors {
             a.rt = ActorRuntime::default();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RayHit {
+    pub actor: ActorId,
+    pub distance: f32,
+    pub point: Vec3,
+    pub normal: Vec3,
 }

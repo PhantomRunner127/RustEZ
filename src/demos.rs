@@ -194,7 +194,7 @@ pub fn night_arena(w: &mut World) {
 
     for (x, z) in [(-12.0, -12.0), (12.0, -12.0), (-12.0, 2.0), (12.0, 2.0)] {
         w.spawn(prefabs::enemy().at(x, 0.5, z).tap(|a| {
-            a.behaviors = vec![Behavior::FollowPlayer { speed: 2.5, range: 9.0 }, Behavior::Hazard];
+            a.behaviors = vec![Behavior::FollowPlayer { speed: 2.5, range: 9.0, pathfind: false }, Behavior::Hazard];
         }));
     }
 

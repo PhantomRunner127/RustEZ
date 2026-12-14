@@ -14,12 +14,14 @@ pub(crate) struct Frame<'a> {
     pub focused: bool,
     pub dropped: Vec<std::path::PathBuf>,
     pub files_hovering: bool,
+    pub close_requested: bool,
 }
 
 pub(crate) struct AppWindow {
     window: winit::window::Window,
     event_loop: EventLoop<()>,
     gl: td::WindowedContext,
+    ask_before_close: bool,
 }
 
 impl AppWindow {
@@ -79,7 +81,12 @@ impl AppWindow {
             window.set_maximized(true);
         }
         black(&gl, window.inner_size());
-        AppWindow { window, event_loop, gl }
+        AppWindow { window, event_loop, gl, ask_before_close: false }
+    }
+
+    pub fn ask_before_close(mut self) -> Self {
+        self.ask_before_close = true;
+        self
     }
 
     pub fn context(&self) -> td::Context {
@@ -87,7 +94,8 @@ impl AppWindow {
     }
 
     pub fn run(self, mut frame: impl FnMut(Frame) -> bool + 'static) -> ! {
-        let AppWindow { window, event_loop, gl } = self;
+        let AppWindow { window, event_loop, gl, ask_before_close } = self;
+        let mut close_requested = false;
         let mut generator = td::FrameInputGenerator::from_winit_window(&window);
         let mut raw = Vec2::ZERO;
         let mut focused = true;
@@ -99,7 +107,8 @@ impl AppWindow {
                 let input = generator.generate(&gl);
                 let raw_mouse = std::mem::take(&mut raw);
                 let dropped = std::mem::take(&mut dropped);
-                let exit = frame(Frame { input, window: &window, raw_mouse, focused, dropped, files_hovering });
+                let close_requested = std::mem::take(&mut close_requested);
+                let exit = frame(Frame { input, window: &window, raw_mouse, focused, dropped, files_hovering, close_requested });
                 if exit {
                     set_cursor_captured(&window, false);
                     *control_flow = ControlFlow::Exit;
@@ -123,6 +132,7 @@ impl AppWindow {
                         files_hovering = false;
                         dropped.push(p.clone());
                     }
+                    WindowEvent::CloseRequested if ask_before_close => close_requested = true,
                     WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
                     _ => {}
                 }

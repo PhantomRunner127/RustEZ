@@ -62,6 +62,9 @@ pub struct Editor {
     pub cam: ViewCamera,
     pub(crate) game: Option<Game>,
     paused: bool,
+    pub(super) brush: Option<crate::terrain::Brush>,
+    pub(super) brush_size: f32,
+    pub(super) brush_strength: f32,
     snapshot: Option<Level>,
     cam_speed: f32,
     selected: Option<ActorId>,
@@ -97,6 +100,8 @@ pub struct Editor {
     confirm_delete: Option<String>,
     styled: bool,
     pub exit: bool,
+    close_prompt: bool,
+    quit_after_save: bool,
     updates: updates::Updates,
     pub presence: Option<crate::presence::Presence>,
     pub reload_textures: bool,
@@ -122,6 +127,9 @@ impl Editor {
             cam,
             game: None,
             paused: false,
+            brush: None,
+            brush_size: 6.0,
+            brush_strength: 0.5,
             snapshot: None,
             cam_speed: 10.0,
             selected: None,
@@ -157,6 +165,8 @@ impl Editor {
             confirm_delete: None,
             styled: false,
             exit: false,
+            close_prompt: false,
+            quit_after_save: false,
             updates: Default::default(),
             presence: None,
             reload_textures: false,
@@ -949,6 +959,7 @@ impl Editor {
         self.naming_windows(ctx);
         self.new_level_ui(ctx);
         self.updates_ui(ctx);
+        self.close_ui(ctx);
         self.toasts.ui(ctx, self.view_rect);
         self.script_editor_window(ctx);
         self.animation_window(ctx);
@@ -1258,5 +1269,64 @@ impl Editor {
         }
         let n = self.world.actors.len();
         status(format!("Editing {level}"), format!("{n} actor{}", if n == 1 { "" } else { "s" }))
+    }
+}
+
+impl Editor {
+    fn unsaved(&self) -> bool {
+        self.dirty || self.script_editor.has_changes()
+    }
+
+    pub fn request_close(&mut self) {
+        if self.unsaved() {
+            self.close_prompt = true;
+        } else {
+            self.exit = true;
+        }
+    }
+
+    fn close_ui(&mut self, ctx: &egui::Context) {
+        if self.quit_after_save {
+            if !self.unsaved() {
+                self.exit = true;
+            } else if self.naming.is_none() {
+                self.quit_after_save = false;
+            }
+        }
+        if !self.close_prompt {
+            return;
+        }
+        let mut what = Vec::new();
+        if self.dirty {
+            what.push(format!("the level ({})", self.world.name));
+        }
+        if self.script_editor.has_changes() {
+            what.push("a script".to_string());
+        }
+        egui::Window::new("Are you sure?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("You have unsaved changes in {}.", what.join(" and ")));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 Save and Exit").clicked() {
+                        self.close_prompt = false;
+                        self.stop();
+                        self.script_editor.save_if_changed();
+                        if self.dirty {
+                            self.save();
+                        }
+                        self.quit_after_save = true;
+                    }
+                    if ui.button("Exit").clicked() {
+                        self.exit = true;
+                    }
+                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.close_prompt = false;
+                    }
+                });
+            });
     }
 }

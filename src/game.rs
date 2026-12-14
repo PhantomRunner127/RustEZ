@@ -40,11 +40,13 @@ impl Game {
         let score = world.score;
         let vars = std::mem::take(&mut world.vars);
         let log = std::mem::take(&mut world.log);
+        let pending = world.pending_load.take();
         *world = World::from_level(level.clone());
         world.log = log;
         *self = Game::start(world, self.registry.clone());
         world.score = score;
         world.vars = vars;
+        world.pending_load = pending;
         world.log(format!("Loaded level {}", file.display()));
         Ok(level)
     }
@@ -79,6 +81,16 @@ impl Game {
 
     pub fn tick(&mut self, world: &mut World, input: &Input, dt: f32) {
         let dt = dt.clamp(0.0, 1.0 / 20.0);
+        if let Some(slot) = world.pending_load.take() {
+            match crate::save::read(&slot) {
+                Ok(save) if save.level == world.name || save.level.is_empty() => crate::save::apply(world, save),
+                Ok(save) => {
+                    world.pending_load = Some(slot);
+                    world.request_level(&save.level, 0.0);
+                }
+                Err(e) => world.print(e),
+            }
+        }
         world.time += dt;
         self.update_orbit(world, input);
         world.prompt = None;
@@ -139,7 +151,15 @@ impl Game {
             }
         }
 
+        follow_paths(world, dt);
         let touches = physics::step(world, dt);
+        crate::ragdoll::tick(world, dt);
+        for a in &mut world.actors {
+            if let Some(c) = a.particles.as_ref() {
+                let t = a.transform;
+                a.rt.emitter.tick(c, &t, dt);
+            }
+        }
         let mut new_touches: Vec<Touch> = touches.difference(&self.touching).copied().collect();
         new_touches.sort_by_key(|t| (t.a, t.b));
         self.touching = touches;
@@ -174,14 +194,14 @@ impl Game {
     }
 
     fn update_audio(&mut self, world: &World, dt: f32) {
-        crate::audio::update(dt);
-        let ear = self.camera(world).position;
-        crate::audio::set_listener(ear);
+        let cam = self.camera(world);
+        crate::audio::set_listener(cam.position, cam.right());
         for a in &world.actors {
-            if let Some(c) = a.audio.as_ref().filter(|c| c.range > 0.0) {
-                crate::audio::set_actor_distance(a.id, c.falloff(a.transform.position.distance(ear)));
+            if let Some(c) = a.audio.as_ref().filter(|c| c.range > 0.0 && !c.music) {
+                crate::audio::set_actor_place(a.id, a.transform.position, c.range);
             }
         }
+        crate::audio::update(dt);
     }
 
     fn cursor_events(&mut self, world: &mut World, input: &Input, dt: f32) {
@@ -190,8 +210,36 @@ impl Game {
         let target = if input.captured || !inside {
             None
         } else {
-            world.ui_at(p).find(|id| self.scripts.contains_key(id))
+            world.ui_at(p).find(|id| self.scripts.contains_key(id) || world.get(*id).and_then(|a| a.ui.as_ref()).is_some_and(|u| u.kind.is_widget()))
         };
+        use crate::ui_actor::UiKind;
+        let kind_of = |w: &World, id: ActorId| w.get(id).and_then(|a| a.ui.as_ref()).map(|u| u.kind);
+        if !input.mouse_down(MouseButton::Left) {
+            world.dragging = None;
+        }
+        if input.mouse_pressed(MouseButton::Left) {
+            if let Some(t) = target {
+                match kind_of(world, t) {
+                    Some(UiKind::Slider) => world.dragging = Some(t),
+                    Some(UiKind::Checkbox) => {
+                        if let Some(u) = world.get_mut(t).and_then(|a| a.ui.as_mut()) {
+                            u.value = if u.value >= 0.5 { 0.0 } else { 1.0 };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(d) = world.dragging {
+            let screen = three_d::egui::Rect::from_min_size(three_d::egui::Pos2::ZERO, three_d::egui::vec2(world.view_size.x, world.view_size.y));
+            if let Some(u) = world.get(d).and_then(|a| a.ui.as_ref()) {
+                let r = u.rect(screen);
+                let v = ((p.x - r.min.x) / r.width().max(1.0)).clamp(0.0, 1.0);
+                if let Some(u) = world.get_mut(d).and_then(|a| a.ui.as_mut()) {
+                    u.value = v;
+                }
+            }
+        }
         if target != world.hovered {
             let old = std::mem::replace(&mut world.hovered, target);
             if let Some(old) = old.filter(|&o| world.alive(o)) {
@@ -243,6 +291,7 @@ impl Game {
         } else {
             Vec2::ZERO
         };
+        let turn = if locked { turn } else { turn + input.pad_look };
         let start_pitch = if mode == CameraMode::Attached { a.transform.rotation.x } else { -20.0 };
         let orbit = match self.orbit {
             Some(o) if o.owner == id => self.orbit.as_mut().unwrap(),
@@ -313,6 +362,43 @@ impl Game {
                 let fwd = forward_from(o.yaw, o.pitch);
                 ViewCamera { position: target - fwd * cam.distance * o.zoom, yaw: o.yaw, pitch: o.pitch, fov: cam.fov }
             }
+        }
+    }
+}
+
+fn follow_paths(world: &mut World, dt: f32) {
+    for a in world.actors.iter_mut().filter(|a| a.rt.path.is_some() && a.rt.ragdoll.is_none()) {
+        let (_, points, speed) = a.rt.path.as_mut().unwrap();
+        let speed = *speed;
+        let pos = a.transform.position;
+        while points.first().is_some_and(|p| Vec2::new(p.x - pos.x, p.z - pos.z).length() < 0.35) {
+            points.remove(0);
+        }
+        let Some(&next) = points.first() else {
+            a.rt.path = None;
+            if let Some(p) = a.physics.as_mut().filter(|p| p.simulate) {
+                p.velocity.x = 0.0;
+                p.velocity.z = 0.0;
+            }
+            continue;
+        };
+        let mut to = next - pos;
+        to.y = 0.0;
+        let foot = pos.y - a.local_half_extents().y * a.transform.scale.y.abs();
+        let dir = to.normalize_or_zero();
+        if let Some(p) = a.physics.as_mut().filter(|p| p.simulate) {
+            p.velocity.x = dir.x * speed;
+            p.velocity.z = dir.z * speed;
+            if next.y > foot + 0.15 && a.rt.grounded && to.length() < 1.2 {
+                p.velocity.y = p.velocity.y.max(6.0);
+            }
+        } else {
+            let step = (speed * dt).min(to.length());
+            a.transform.position += dir * step;
+        }
+        if dir != Vec3::ZERO {
+            let (yaw, _) = yaw_pitch_of(dir);
+            a.transform.rotation.y = approach_angle(a.transform.rotation.y, yaw, 540.0 * dt);
         }
     }
 }

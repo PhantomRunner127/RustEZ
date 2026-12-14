@@ -147,7 +147,7 @@ impl RustEZ {
         let mut editor = Editor::new(world, path, Rc::new(self.registry), self.input);
         editor.presence = Some(presence);
 
-        let window = AppWindow::open(&title);
+        let window = AppWindow::open(&title).ask_before_close();
         let context = window.context();
         let mut gui = td::GUI::new(&context);
         let mut renderer = Renderer::new(&context);
@@ -158,6 +158,9 @@ impl RustEZ {
                 remembered = editor.level_path.clone();
             }
             editor.files_hovering = frame.files_hovering;
+            if frame.close_requested {
+                editor.request_close();
+            }
             if !frame.dropped.is_empty() {
                 editor.import_files(frame.dropped);
             }
@@ -248,7 +251,7 @@ fn run_game(settings: GameSettings, mut world: World, registry: Rc<Registry>, mu
                     toggle_fullscreen(frame.window);
                 }
 
-                let esc = input.key_pressed(Key::Escape) || (menu && ui.input(|i| i.key_pressed(Key::Escape)));
+                let esc = input.key_pressed(Key::Escape) || input.pad_pressed(crate::gamepad::Pad::Start) || (menu && ui.input(|i| i.key_pressed(Key::Escape)));
                 if esc && (world.settings.pause_menu || menu) {
                     menu = !menu;
                     want_capture = Some(!menu && !world.cursor_shown());

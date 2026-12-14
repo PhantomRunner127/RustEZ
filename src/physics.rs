@@ -27,6 +27,9 @@ impl Bounds {
 }
 
 pub fn bounds_of(a: &Actor) -> Option<Bounds> {
+    if let Some((center, half)) = crate::ragdoll::hitbox(a) {
+        return Some(Bounds::Box { center, half });
+    }
     let mesh = a.mesh.as_ref()?;
     let (local_center, local_half) = a.local_bounds();
     let he = local_half * a.transform.scale.abs();
@@ -109,12 +112,13 @@ pub(crate) fn step(world: &mut World, dt: f32) -> HashSet<Touch> {
         .actors
         .iter()
         .map(|a| {
-            if a.collision == Collision::None || a.rt.pending_destroy || a.is_template() { None } else { bounds_of(a) }
+            if a.collision == Collision::None || a.rt.pending_destroy || a.is_template() || a.terrain.is_some() { None } else { bounds_of(a) }
         })
         .collect();
     let offsets: Vec<Vec3> =
         world.actors.iter().zip(&bounds).map(|(a, b)| b.map_or(Vec3::ZERO, |b| b.center() - a.transform.position)).collect();
 
+    let terrains: Vec<usize> = (0..n).filter(|&j| world.actors[j].terrain.is_some() && world.actors[j].collision == Collision::Block && !world.actors[j].rt.pending_destroy).collect();
     for i in 0..n {
         if !world.actors[i].is_dynamic() || world.actors[i].rt.pending_destroy {
             continue;
@@ -146,7 +150,7 @@ pub(crate) fn step(world: &mut World, dt: f32) -> HashSet<Touch> {
             pos += vel * sdt;
             let (Some(shape), true) = (shape, blocks) else { continue };
             for j in 0..n {
-                if j == i || world.actors[j].collision != Collision::Block || world.actors[j].is_dynamic() {
+                if j == i || world.actors[j].collision != Collision::Block || world.actors[j].is_dynamic() || world.actors[j].rt.ragdoll.is_some() {
                     continue;
                 }
                 let Some(other) = bounds[j] else { continue };
@@ -166,6 +170,30 @@ pub(crate) fn step(world: &mut World, dt: f32) -> HashSet<Touch> {
                     }
                     touches.insert(touch(id, world.actors[j].id, false));
                 }
+            }
+            for &j in &terrains {
+                let (c, below) = match shape.moved_to(pos + offsets[i]) {
+                    Bounds::Box { center, half } => (center, half.y),
+                    Bounds::Sphere { center, radius } => (center, radius),
+                };
+                let foot = c - Vec3::Y * below;
+                let Some((gy, gn)) = crate::terrain::ground(&world.actors[j], foot) else { continue };
+                if foot.y >= gy {
+                    continue;
+                }
+                pos.y += gy - foot.y;
+                if vel.y < 0.0 {
+                    let e = if -vel.y > 2.0 { bounce } else { 0.0 };
+                    vel.y = -vel.y * e;
+                }
+                if gn.y > 0.6 {
+                    grounded = true;
+                    ground = Some(world.actors[j].id);
+                    let k = (1.0 - friction * 8.0 * sdt).max(0.0);
+                    vel.x *= k;
+                    vel.z *= k;
+                }
+                touches.insert(touch(id, world.actors[j].id, false));
             }
         }
         let a = &mut world.actors[i];

@@ -20,7 +20,12 @@ pub enum Behavior {
         #[serde(default = "default_crouch")]
         crouch: f32,
     },
-    FollowPlayer { speed: f32, range: f32 },
+    FollowPlayer {
+        speed: f32,
+        range: f32,
+        #[serde(default)]
+        pathfind: bool,
+    },
     Pickup { points: i32 },
     Hazard,
     Goal {
@@ -51,7 +56,7 @@ impl Behavior {
             Behavior::Bob { height: 0.25, speed: 2.0 },
             Behavior::MoveBackAndForth { offset: Vec3::new(0.0, 0.0, 6.0), seconds: 3.0 },
             Behavior::player_movement(7.0, 9.0),
-            Behavior::FollowPlayer { speed: 3.0, range: 15.0 },
+            Behavior::FollowPlayer { speed: 3.0, range: 15.0, pathfind: true },
             Behavior::Pickup { points: 1 },
             Behavior::Hazard,
             Behavior::Goal { message: "You Win!".into(), next_level: String::new() },
@@ -85,7 +90,7 @@ impl Behavior {
             Behavior::PlayerMovement { .. } => {
                 "WASD/arrows to move, Space to jump, Shift to sprint, Ctrl or C to crouch. Add Physics so it falls and collides."
             }
-            Behavior::FollowPlayer { .. } => "Walks toward the player when they come close.",
+            Behavior::FollowPlayer { .. } => "Walks toward the player when they come close. Find Path makes it walk around walls.",
             Behavior::Pickup { .. } => "Player collects it for points. Set Collision to Overlap.",
             Behavior::Hazard => "Sends the player back to the start when touched.",
             Behavior::Goal { .. } => "Shows a message when the player reaches it, then loads Next Level (if set).",
@@ -165,8 +170,29 @@ pub(crate) fn tick(b: &Behavior, id: ActorId, world: &mut World, input: &Input, 
                 actor.transform.rotation.y = approach_angle(actor.transform.rotation.y, yaw, 720.0 * dt);
             }
         }
-        Behavior::FollowPlayer { speed, range } => {
+        Behavior::FollowPlayer { speed, range, pathfind } => {
             let Some(target) = player_pos else { return };
+            if *pathfind {
+                let pos = actor.transform.position;
+                let dist = Vec2::new(target.x - pos.x, target.z - pos.z).length();
+                if dist >= *range || dist < 0.8 {
+                    actor.rt.path = None;
+                    if let Some(p) = actor.physics.as_mut().filter(|p| p.simulate) {
+                        p.velocity.x = 0.0;
+                        p.velocity.z = 0.0;
+                    }
+                    return;
+                }
+                let stale = actor.rt.path.as_ref().is_none_or(|(goal, _, _)| goal.distance(target) > 1.0);
+                let speed = *speed;
+                if stale {
+                    let path = world.nav_path(pos, target);
+                    if let Some(a) = world.get_mut(id) {
+                        a.rt.path = path.map(|p| (target, p, speed));
+                    }
+                }
+                return;
+            }
             let mut to = target - actor.transform.position;
             to.y = 0.0;
             let dist = to.length();

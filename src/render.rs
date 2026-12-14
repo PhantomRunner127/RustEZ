@@ -147,8 +147,10 @@ enum MeshKey {
         shape: Shape,
         uv_scale: Option<[i32; 3]>,
         uv_offset: [i32; 2],
+        low: bool,
     },
     Model { hash: u64, group: usize },
+    Terrain { hash: u64 },
     EyeBar,
 }
 
@@ -172,6 +174,12 @@ struct Sky {
 pub struct Renderer {
     context: td::Context,
     shapes: HashMap<Shape, ShapeMesh>,
+    low_shapes: HashMap<Shape, ShapeMesh>,
+    sparks: HashMap<ActorId, td::Gm<td::InstancedMesh, td::ColorMaterial>>,
+    dot: td::Texture2DRef,
+    preview: HashMap<ActorId, crate::particles::Emitter>,
+    last_frame: std::time::Instant,
+    probes: HashMap<ActorId, (u64, f32, td::AmbientLight)>,
     objects: HashMap<ActorId, Vec<(MeshKey, Object3d)>>,
     groups: HashMap<ActorId, (u64, ModelGroups)>,
     skins: HashMap<ActorId, SkinCache>,
@@ -219,6 +227,12 @@ impl Renderer {
         Renderer {
             context: context.clone(),
             shapes,
+            low_shapes: Shape::ALL.iter().map(|s| (*s, low_shape_mesh(*s))).collect(),
+            sparks: HashMap::new(),
+            dot: soft_dot(context),
+            preview: HashMap::new(),
+            last_frame: std::time::Instant::now(),
+            probes: HashMap::new(),
             objects: HashMap::new(),
             groups: HashMap::new(),
             skins: HashMap::new(),
@@ -351,6 +365,10 @@ impl Renderer {
         let ao_tex = self.post.as_ref().filter(|_| post_on && world.settings.lighting.ambient_occlusion > 0.001).map(|p| p.ao_texture());
         let mut halos: Vec<(Vec3, Vec3, f32)> = Vec::new();
         let mut liquids: Vec<crate::post::Liquid> = Vec::new();
+        let eye = {
+            let p = mk(viewport).position();
+            Vec3::new(p.x, p.y, p.z)
+        };
         for a in &world.actors {
             let Some(mesh) = &a.mesh else { continue };
             if Some(a.id) == hide {
@@ -359,6 +377,13 @@ impl Renderer {
             if playing && (a.hidden_in_game || a.rt.pending_destroy || a.is_template() || Some(a.id) == eyes) {
                 continue;
             }
+            let far = a.transform.position.distance(eye);
+            if playing && mesh.draw_distance > 0.0 && far > mesh.draw_distance {
+                continue;
+            }
+            let low = a.terrain.is_none()
+                && matches!(mesh.shape, Shape::Sphere | Shape::Capsule | Shape::Cylinder | Shape::Cone)
+                && a.transform.scale.abs().max_element() / far.max(1e-3) < 0.035;
             if post_on && mesh.liquid > 0.0 && mesh.model.is_none() {
                 let shape = match mesh.shape {
                     Shape::Cube => Some(0),
@@ -379,7 +404,11 @@ impl Renderer {
             }
             let model_opt = mesh.model.as_ref();
             let scale = a.transform.scale / mesh.texture_size.max(0.01);
-            let parts: Vec<(MeshKey, Option<String>, Color)> = match model_opt {
+            let parts: Vec<(MeshKey, Option<String>, Color)> = if let Some(t) = a.terrain.as_ref() {
+                let tex = mesh.texture.clone().filter(|t| !t.trim().is_empty());
+                vec![(MeshKey::Terrain { hash: terrain_hash(t, a.transform.scale, mesh.texture_size) }, tex, mesh.color)]
+            } else {
+                match model_opt {
                 None => {
                     let tex = mesh.texture.clone().filter(|t| !t.trim().is_empty());
                     let textured = tex.as_deref().is_some_and(|t| self.texture(t).is_some());
@@ -387,6 +416,7 @@ impl Renderer {
                         shape: mesh.shape,
                         uv_scale: textured.then(|| (scale * 100.0).round().as_ivec3().to_array()),
                         uv_offset: (mesh.texture_offset * 1000.0).round().as_ivec2().to_array(),
+                        low,
                     };
                     let mut v = vec![(key, tex, mesh.color)];
                     if mesh.shape == Shape::Capsule && a.is_player() {
@@ -407,15 +437,20 @@ impl Renderer {
                         .map(|(i, (tex, tint, _))| (MeshKey::Model { hash, group: i }, tex.clone(), *tint))
                         .collect()
                 }
+            }
             };
             let keys: Vec<MeshKey> = parts.iter().map(|p| p.0.clone()).collect();
             let current: Vec<MeshKey> = self.objects.get(&a.id).map(|v| v.iter().map(|p| p.0.clone()).collect()).unwrap_or_default();
             if current != keys {
                 self.geometry_rev += 1;
                 let mut old: Vec<Object3d> = self.objects.remove(&a.id).map(|v| v.into_iter().map(|p| p.1).collect()).unwrap_or_default();
-                let cpus: Vec<td::CpuMesh> = match model_opt {
+                let cpus: Vec<td::CpuMesh> = if let Some(t) = a.terrain.as_ref() {
+                    self.skins.remove(&a.id);
+                    vec![terrain_mesh(t, a.transform.scale, mesh.texture_size)]
+                } else {
+                    match model_opt {
                     None => {
-                        let shape = &self.shapes[&mesh.shape];
+                        let shape = if low { &self.low_shapes[&mesh.shape] } else { &self.shapes[&mesh.shape] };
                         let textured = matches!(keys[0], MeshKey::Shape { uv_scale: Some(_), .. });
                         let mut v = vec![if textured { scaled_uvs(shape, scale, mesh.texture_offset) } else { shape.mesh.clone() }];
                         if keys.contains(&MeshKey::EyeBar) {
@@ -439,6 +474,7 @@ impl Renderer {
                         }
                         made.into_iter().map(|(c, _)| c).collect()
                     }
+                }
                 };
                 let built = cpus
                     .iter()
@@ -625,6 +661,56 @@ impl Renderer {
         }
         self.suns.retain(|id, _| sun_ids.contains(id));
         self.points.retain(|id, _| point_ids.contains(id));
+        let now = std::time::Instant::now();
+        let edt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
+        if self.eye.is_none() {
+            self.last_frame = now;
+        }
+        let mut live = Vec::new();
+        for a in &world.actors {
+            let Some(pc) = a.particles.as_ref() else { continue };
+            if playing && (a.hidden_in_game || a.rt.pending_destroy || a.is_template()) {
+                continue;
+            }
+            let mut list = if playing {
+                crate::particles::sprites(pc, &a.transform, &a.rt.emitter)
+            } else {
+                let e = self.preview.entry(a.id).or_default();
+                if self.eye.is_none() {
+                    e.tick(pc, &a.transform, edt);
+                }
+                crate::particles::sprites(pc, &a.transform, e)
+            };
+            if list.is_empty() {
+                continue;
+            }
+            list.sort_by(|x, y| y.pos.distance_squared(eye).total_cmp(&x.pos.distance_squared(eye)));
+            let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
+            let inst = td::Instances {
+                transformations: list.iter().map(|s| td_mat(billboard(s.pos, s.size * 0.5, s.stretch, eye))).collect(),
+                colors: Some(list.iter().map(|s| td::Srgba::new(to8(s.color[0]), to8(s.color[1]), to8(s.color[2]), to8(s.color[3]))).collect()),
+                ..Default::default()
+            };
+            let states = td::RenderStates {
+                write_mask: td::WriteMask::COLOR,
+                blend: if pc.glow { td::Blend::ADD } else { td::Blend::TRANSPARENCY },
+                cull: td::Cull::None,
+                ..Default::default()
+            };
+            let dot = self.dot.clone();
+            let gm = self.sparks.entry(a.id).or_insert_with(|| {
+                td::Gm::new(
+                    td::InstancedMesh::new(&ctx, &inst, &td::CpuMesh::square()),
+                    td::ColorMaterial { color: td::Srgba::WHITE, texture: Some(dot), render_states: states, is_transparent: true },
+                )
+            });
+            gm.geometry.set_instances(&inst);
+            gm.material.render_states = states;
+            live.push(a.id);
+        }
+        self.sparks.retain(|id, _| live.contains(id));
+        self.preview.retain(|id, _| world.actors.iter().any(|a| a.id == *id && a.particles.is_some()));
+        self.probes.retain(|id, _| world.actors.iter().any(|a| a.id == *id && a.probe.is_some()));
         let sky = self.sky.as_ref().unwrap();
         let mut lights: Vec<&dyn td::Light> = vec![&sky.ambient];
         for id in &sun_ids {
@@ -638,6 +724,42 @@ impl Renderer {
         let mut objects: Vec<&dyn td::Object> = vec![&sky.skybox];
         objects.extend(drawn.iter().filter(|g| !split || !g.material.is_transparent).map(|g| *g as &dyn td::Object));
         let see_through: Vec<&dyn td::Object> = drawn.iter().filter(|g| split && g.material.is_transparent).map(|g| *g as &dyn td::Object).collect();
+        objects.extend(self.sparks.values().filter(|_| !split).map(|g| g as &dyn td::Object));
+        let mut see_through = see_through;
+        see_through.extend(self.sparks.values().filter(|_| split).map(|g| g as &dyn td::Object));
+        let probe = world
+            .actors
+            .iter()
+            .filter(|a| a.probe.as_ref().is_some_and(|p| a.transform.position.distance(eye) <= p.radius) && !a.rt.pending_destroy)
+            .min_by(|x, y| x.transform.position.distance(eye).total_cmp(&y.transform.position.distance(eye)));
+        if let Some(pa) = probe {
+            let pr = pa.probe.as_ref().unwrap();
+            let mut h = FastHash(0x7f4a_7c15);
+            for v in [pa.transform.position.x, pa.transform.position.y, pa.transform.position.z] {
+                h.mix(v.to_bits() as u64);
+            }
+            h.mix(pr.resolution as u64);
+            let key = h.0;
+            let t = self.start.elapsed().as_secs_f32();
+            let stale = match self.probes.get(&pa.id) {
+                Some((k, at, _)) => *k != key || (pr.refresh > 0.0 && t - at > pr.refresh),
+                None => true,
+            };
+            if stale && !self.fast {
+                let c = s.sky_color;
+                let skyl = Vec3::new(to_linear(c.r), to_linear(c.g), to_linear(c.b));
+                let cube = capture_probe(&ctx, pa.transform.position, pr.resolution, &objects, &lights, skyl);
+                let amb = td::AmbientLight::new_with_environment(&ctx, 1.0, td::Srgba::WHITE, &cube);
+                self.probes.insert(pa.id, (key, t, amb));
+            }
+            if let Some((_, _, amb)) = self.probes.get_mut(&pa.id) {
+                amb.intensity = sky.ambient.intensity;
+                amb.color = sky.ambient.color;
+            }
+            if let Some((_, _, amb)) = self.probes.get(&pa.id) {
+                lights[0] = amb;
+            }
+        }
         if grid {
             objects.push(&self.grid);
         }
@@ -846,16 +968,22 @@ fn scaled_uvs(shape: &ShapeMesh, scale: Vec3, offset: Vec2) -> td::CpuMesh {
     mesh
 }
 
-const SEGMENTS: u32 = 32;
+thread_local! {
+    static SEGS: std::cell::Cell<u32> = const { std::cell::Cell::new(32) };
+}
+
+fn segs() -> u32 {
+    SEGS.with(|s| s.get())
+}
 const CIRCUMFERENCE: f32 = std::f32::consts::PI;
 
 fn ring(j: u32) -> (f32, f32) {
-    let a = std::f32::consts::TAU * j as f32 / SEGMENTS as f32;
+    let a = std::f32::consts::TAU * j as f32 / segs() as f32;
     (a.cos(), a.sin())
 }
 
 fn around(j: f32) -> f32 {
-    j / SEGMENTS as f32 * CIRCUMFERENCE
+    j / segs() as f32 * CIRCUMFERENCE
 }
 
 fn cube_mesh() -> ShapeMesh {
@@ -881,7 +1009,7 @@ fn cube_mesh() -> ShapeMesh {
 
 fn cap(m: &mut MeshBuilder, r: f32, y: f32, n: Vec3) {
     let cap_uv = |x: f32, z: f32| Vec2::new(x + 0.5, if n.y > 0.0 { z + 0.5 } else { 0.5 - z });
-    for j in 0..SEGMENTS {
+    for j in 0..segs() {
         let (c0, s0) = ring(j);
         let (c1, s1) = ring(j + 1);
         let ct = m.vert_uv(Vec3::new(0.0, y, 0.0), n, cap_uv(0.0, 0.0), [Ax::X, Ax::Z]);
@@ -899,7 +1027,7 @@ fn cylinder_mesh() -> ShapeMesh {
     let (r, h) = (0.5, 0.5);
     let mut m = MeshBuilder::default();
     let side = [Ax::Round, Ax::Y];
-    for j in 0..SEGMENTS {
+    for j in 0..segs() {
         let (c0, s0) = ring(j);
         let (c1, s1) = ring(j + 1);
         let (u0, u1) = (around(j as f32), around(j as f32 + 1.0));
@@ -920,11 +1048,11 @@ fn cone_mesh() -> ShapeMesh {
     let mut m = MeshBuilder::default();
     let slope = r / (2.0 * h);
     let side = [Ax::Round, Ax::Y];
-    for j in 0..SEGMENTS {
+    for j in 0..segs() {
         let (c0, s0) = ring(j);
         let (c1, s1) = ring(j + 1);
         let (cm, sm) = {
-            let a = std::f32::consts::TAU * (j as f32 + 0.5) / SEGMENTS as f32;
+            let a = std::f32::consts::TAU * (j as f32 + 0.5) / segs() as f32;
             (a.cos(), a.sin())
         };
         let b0 = m.vert_uv(Vec3::new(c0 * r, -h, s0 * r), Vec3::new(c0, slope, s0), Vec2::new(around(j as f32), 1.0), side);
@@ -940,14 +1068,14 @@ fn cone_mesh() -> ShapeMesh {
 
 fn sphere_mesh(stretch: f32) -> ShapeMesh {
     let r = 0.5;
-    let rings = 24u32;
+    let rings = (segs() * 3 / 4).max(4) & !1;
     let mut m = MeshBuilder::default();
     let mut rows: Vec<Vec<u32>> = Vec::new();
     let mut add_row = |m: &mut MeshBuilder, i: u32, offset: f32| {
         let theta = std::f32::consts::PI * i as f32 / rings as f32;
         let (st, ct) = (theta.sin(), theta.cos());
         let v = theta * r + if offset < 0.0 { 2.0 * stretch } else { 0.0 };
-        let row: Vec<u32> = (0..=SEGMENTS)
+        let row: Vec<u32> = (0..=segs())
             .map(|j| {
                 let (c, s) = ring(j);
                 let n = Vec3::new(st * c, ct, st * s);
@@ -964,7 +1092,7 @@ fn sphere_mesh(stretch: f32) -> ShapeMesh {
     }
     for w in rows.windows(2) {
         let (top, bot) = (&w[0], &w[1]);
-        for j in 0..SEGMENTS as usize {
+        for j in 0..segs() as usize {
             m.tri(bot[j], top[j], bot[j + 1]);
             m.tri(bot[j + 1], top[j], top[j + 1]);
         }
@@ -993,6 +1121,92 @@ fn shape_mesh(shape: Shape) -> ShapeMesh {
         Shape::Cone => cone_mesh(),
         Shape::Plane => plane_mesh(),
     }
+}
+
+fn low_shape_mesh(shape: Shape) -> ShapeMesh {
+    SEGS.with(|s| s.set(10));
+    let m = shape_mesh(shape);
+    SEGS.with(|s| s.set(32));
+    m
+}
+
+fn soft_dot(ctx: &td::Context) -> td::Texture2DRef {
+    let n = 64u32;
+    let data: Vec<[u8; 4]> = (0..n * n)
+        .map(|i| {
+            let (x, y) = ((i % n) as f32 + 0.5, (i / n) as f32 + 0.5);
+            let d = ((x / n as f32 - 0.5).powi(2) + (y / n as f32 - 0.5).powi(2)).sqrt() * 2.0;
+            let a = (1.0 - d).clamp(0.0, 1.0);
+            [255, 255, 255, (a * a * (3.0 - 2.0 * a) * 255.0) as u8]
+        })
+        .collect();
+    let cpu = td::CpuTexture { data: td::TextureData::RgbaU8(data), width: n, height: n, ..Default::default() };
+    td::Texture2DRef::from_cpu_texture(ctx, &cpu)
+}
+
+fn terrain_mesh(t: &crate::terrain::TerrainComponent, scale: Vec3, tile: f32) -> td::CpuMesh {
+    let g = crate::terrain::grid(t, scale, tile);
+    let mut mesh = td::CpuMesh {
+        positions: td::Positions::F32(g.positions.iter().map(|p| td_vec(*p)).collect()),
+        indices: td::Indices::U32(g.indices),
+        normals: Some(g.normals.iter().map(|n| td_vec(*n)).collect()),
+        uvs: Some(g.uvs.iter().map(|u| td::vec2(u.x, u.y)).collect()),
+        ..Default::default()
+    };
+    mesh.compute_tangents();
+    mesh
+}
+
+fn terrain_hash(t: &crate::terrain::TerrainComponent, scale: Vec3, tile: f32) -> u64 {
+    let mut h = FastHash(0x51ed_270b);
+    h.mix(t.resolution as u64);
+    for v in &t.heights {
+        h.mix(v.to_bits() as u64);
+    }
+    for v in [scale.x, scale.z, tile] {
+        h.mix(v.to_bits() as u64);
+    }
+    h.0
+}
+
+fn capture_probe(ctx: &td::Context, pos: Vec3, size: u32, objects: &[&dyn td::Object], lights: &[&dyn td::Light], sky: Vec3) -> td::TextureCubeMap {
+    let size = size.clamp(16, 1024);
+    let cube = td::TextureCubeMap::new_empty::<[td::f16; 4]>(
+        ctx,
+        size,
+        size,
+        td::Interpolation::Linear,
+        td::Interpolation::Linear,
+        Some(td::Mipmap::default()),
+        td::Wrapping::ClampToEdge,
+        td::Wrapping::ClampToEdge,
+        td::Wrapping::ClampToEdge,
+    );
+    let depth = td::DepthTexture2D::new::<f32>(ctx, size, size, td::Wrapping::ClampToEdge, td::Wrapping::ClampToEdge);
+    use td::CubeMapSide as S;
+    for side in [S::Right, S::Left, S::Top, S::Bottom, S::Front, S::Back] {
+        let p = td_vec(pos);
+        let mut cam = td::Camera::new_perspective(td::Viewport::new_at_origo(size, size), p, p + side.direction(), side.up(), td::degrees(90.0), 0.05, 2000.0);
+        cam.tone_mapping = td::ToneMapping::None;
+        cam.color_mapping = td::ColorMapping::None;
+        td::RenderTarget::new(cube.as_color_target(&[side], None), depth.as_depth_target())
+            .clear(td::ClearState::color_and_depth(sky.x, sky.y, sky.z, 1.0, 1.0))
+            .render(&cam, objects.iter().copied(), lights);
+    }
+    cube
+}
+
+fn billboard(pos: Vec3, size: f32, stretch: Vec3, eye: Vec3) -> Mat4 {
+    let to_eye = (eye - pos).normalize_or(Vec3::Z);
+    let (right, up) = if stretch.length_squared() > 1e-8 {
+        let up = stretch.normalize();
+        let right = up.cross(to_eye).normalize_or(Vec3::X);
+        (right * size, up * (size + stretch.length()))
+    } else {
+        let right = Vec3::Y.cross(to_eye).normalize_or(Vec3::X);
+        (right * size, to_eye.cross(right) * size)
+    };
+    Mat4::from_cols(right.extend(0.0), up.extend(0.0), to_eye.extend(0.0), pos.extend(1.0))
 }
 
 fn grid_mesh(half_count: i32, spacing: f32) -> td::CpuMesh {

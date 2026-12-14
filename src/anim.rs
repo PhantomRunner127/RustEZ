@@ -302,6 +302,7 @@ pub struct AnimState {
     pub prev: Option<(String, f32)>,
     pub fade: f32,
     pub fade_len: f32,
+    pub blend: Option<(String, f32)>,
 }
 
 pub fn read(a: &Actor, ch: &Channel) -> Option<Vec3> {
@@ -443,6 +444,21 @@ pub fn tick(a: &mut Actor, dt: f32) {
         }
         if w >= 1.0 {
             st.prev = None;
+        }
+    }
+    if let Some((bname, w)) = a.rt.anim.blend.clone() {
+        if let Some(b) = anim.clip(&bname) {
+            let frac = if clip.length > 0.0 { a.rt.anim.time / clip.length } else { 0.0 };
+            let w = w.clamp(0.0, 1.0);
+            for (ch, bv) in b.sample(frac * b.length) {
+                match values.iter_mut().find(|(c, _)| *c == ch) {
+                    Some((_, v)) => *v = v.lerp(bv, w),
+                    None => {
+                        let cur = read(a, &ch).unwrap_or(bv);
+                        values.push((ch, cur.lerp(bv, w)));
+                    }
+                }
+            }
         }
     }
     for (ch, v) in values {
