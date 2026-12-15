@@ -46,6 +46,38 @@ impl Editor {
 
         for p in files.iter().filter(|p| !images.contains(p) && !sounds.contains(p)) {
             let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            if (p.is_dir() && crate::convert::folder_has_models(p)) || (p.is_file() && crate::convert::is_archive(p)) {
+                let res = if p.is_dir() { crate::convert::import_folder(p) } else { crate::convert::import_archive(p) };
+                match res {
+                    Ok(r) => {
+                        for m in &r.models {
+                            self.note(Kind::Ok, format!("Imported model {m}"));
+                        }
+                        for s in &r.sounds {
+                            self.note(Kind::Ok, format!("Imported sound {s}"));
+                        }
+                        for n in r.notes {
+                            self.world.log(n);
+                        }
+                        imported += r.models.len() + r.sounds.len();
+                    }
+                    Err(e) => self.note(Kind::Error, e),
+                }
+                continue;
+            }
+            if p.is_file() && crate::convert::is_model(p) {
+                match crate::convert::import_model(p, None) {
+                    Ok((m, notes)) => {
+                        self.note(Kind::Ok, format!("Imported model {m}"));
+                        for n in notes {
+                            self.world.log(n);
+                        }
+                        imported += 1;
+                    }
+                    Err(e) => self.note(Kind::Error, e),
+                }
+                continue;
+            }
             if p.is_dir() {
                 let maps: Vec<PathBuf> = std::fs::read_dir(p)
                     .map(|rd| rd.flatten().map(|e| e.path()).filter(|f| f.is_file() && is_image(f)).collect())
@@ -81,11 +113,9 @@ impl Editor {
                     }
                     Err(e) => self.note(Kind::Error, format!("{e}")),
                 }
-            } else if ext == "zip" {
-                self.note(Kind::Info, format!("Skipped {}: unzip it first, then drag in the folder", file_name(p)));
             } else {
                 self.note(Kind::Info, format!(
-                    "Skipped {}: RustEZ imports PNG/JPEG images, texture folders, sounds (MP3, OGG, WAV, FLAC), and .ron models or levels",
+                    "Skipped {}: RustEZ imports images, texture folders, sounds, models (OBJ, glTF, GLB, or FBX and .blend with Blender), zip/rar/7z archives, and .ron models or levels",
                     file_name(p)
                 ));
             }

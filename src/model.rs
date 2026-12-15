@@ -23,14 +23,16 @@ pub struct Face {
     pub uv_offset: Option<Vec2>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uv: Option<Vec<Vec2>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
 }
 
 impl Face {
     pub fn new(v: Vec<u32>) -> Self {
-        Face { v, texture: None, color: None, uv_offset: None, uv: None }
+        Face { v, texture: None, color: None, uv_offset: None, uv: None, opacity: None }
     }
     fn with(&self, v: Vec<u32>) -> Face {
-        Face { v, texture: self.texture.clone(), color: self.color, uv_offset: self.uv_offset, uv: None }
+        Face { v, texture: self.texture.clone(), color: self.color, uv_offset: self.uv_offset, uv: None, opacity: self.opacity }
     }
     fn edges(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
         (0..self.v.len()).map(|i| (self.v[i], self.v[(i + 1) % self.v.len()]))

@@ -322,9 +322,9 @@ fn run_game(settings: GameSettings, mut world: World, registry: Rc<Registry>, mu
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                     .show(ui.ctx(), |ui| {
-                        ui.set_width(220.0);
+                        ui.set_min_width(240.0);
                         let button = |ui: &mut egui::Ui, text: &str| {
-                            ui.add_sized([220.0, 36.0], egui::Button::new(egui::RichText::new(text).size(17.0)))
+                            ui.add_sized([ui.available_width(), 36.0], egui::Button::new(egui::RichText::new(text).size(17.0)))
                                 .clicked()
                         };
                         if button(ui, "▶ Resume") {

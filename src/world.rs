@@ -246,6 +246,7 @@ pub struct World {
     pub log: Vec<String>,
     pub view_yaw: f32,
     pub looked_at: Option<(ActorId, f32)>,
+    pub aim: (Vec3, Vec3),
     pub prompt: Option<String>,
     pub restart_requested: bool,
     pub level_requested: Option<(String, f32)>,

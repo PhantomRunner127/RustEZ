@@ -4,6 +4,8 @@ pub mod app;
 pub mod behavior;
 pub mod camera;
 mod clipboard;
+pub mod convert;
+mod fbx;
 pub mod demos;
 pub mod export;
 pub mod editor;

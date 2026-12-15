@@ -95,6 +95,10 @@ impl Game {
         self.update_orbit(world, input);
         world.prompt = None;
         world.looked_at = self.look_target(world);
+        {
+            let cam = self.camera(world);
+            world.aim = (cam.position, cam.forward());
+        }
 
         let new_ids: Vec<ActorId> =
             world.actors.iter().filter(|a| !a.rt.begun && !a.rt.pending_destroy && !a.is_template()).map(|a| a.id).collect();
@@ -191,6 +195,10 @@ impl Game {
             self.scripts.remove(&id);
         }
         world.flush_destroyed();
+        if world.actors.iter().any(|a| a.behaviors.iter().any(|b| matches!(b, crate::behavior::Behavior::HoldInView { .. }))) {
+            let cam = self.camera(world);
+            hold_in_view(world, &cam);
+        }
     }
 
     fn update_audio(&mut self, world: &World, dt: f32) {
@@ -363,6 +371,21 @@ impl Game {
                 ViewCamera { position: target - fwd * cam.distance * o.zoom, yaw: o.yaw, pitch: o.pitch, fov: cam.fov }
             }
         }
+    }
+}
+
+fn hold_in_view(world: &mut World, cam: &ViewCamera) {
+    let (yaw, pitch) = yaw_pitch_of(cam.forward());
+    let q = rotation_quat(Vec3::new(pitch, yaw, 0.0));
+    for a in world.actors.iter_mut() {
+        let Some(offset) = a.behaviors.iter().find_map(|b| match b {
+            crate::behavior::Behavior::HoldInView { offset } => Some(*offset),
+            _ => None,
+        }) else {
+            continue;
+        };
+        a.transform.position = cam.position + q * offset;
+        a.transform.rotation = Vec3::new(pitch, yaw, 0.0);
     }
 }
 

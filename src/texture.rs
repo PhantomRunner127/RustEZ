@@ -277,3 +277,20 @@ mod tests {
         assert_eq!(map("lamp_emissive.png"), Some(Map::Emissive));
     }
 }
+
+pub fn map_role(path: &Path) -> Option<&'static str> {
+    if !is_image(path) {
+        return None;
+    }
+    Some(match classify(path)? {
+        Map::Color => "Color",
+        Map::Normal => "Normal",
+        Map::NormalDx => "NormalDX",
+        Map::Roughness => "Roughness",
+        Map::Metallic => "Metallic",
+        Map::Occlusion => "AO",
+        Map::Packed => "ORM",
+        Map::Emissive => "Emissive",
+        Map::Ignored => return None,
+    })
+}

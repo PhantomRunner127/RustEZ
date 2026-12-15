@@ -1457,6 +1457,11 @@ fn behavior_ui(ui: &mut egui::Ui, b: &mut Behavior, prefabs: &[String], salt: (A
             drag(ui, seconds, 0.05, 0.0, 6000.0);
             ui.end_row();
         }
+        Behavior::HoldInView { offset } => {
+            ui.label("Offset");
+            vec3_row(ui, offset, 0.01);
+            ui.end_row();
+        }
     }
 }
 

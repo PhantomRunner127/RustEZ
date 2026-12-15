@@ -36,6 +36,7 @@ pub enum Behavior {
     JumpPad { strength: f32 },
     Spawner { prefab: String, interval: f32, max: u32 },
     Lifetime { seconds: f32 },
+    HoldInView { offset: Vec3 },
 }
 
 fn default_sprint() -> f32 {
@@ -63,6 +64,7 @@ impl Behavior {
             Behavior::JumpPad { strength: 16.0 },
             Behavior::Spawner { prefab: "Ball".into(), interval: 2.0, max: 10 },
             Behavior::Lifetime { seconds: 5.0 },
+            Behavior::HoldInView { offset: Vec3::new(0.18, -0.16, -0.38) },
         ]
     }
 
@@ -79,6 +81,7 @@ impl Behavior {
             Behavior::JumpPad { .. } => "Jump Pad",
             Behavior::Spawner { .. } => "Spawner",
             Behavior::Lifetime { .. } => "Lifetime",
+            Behavior::HoldInView { .. } => "Hold In View",
         }
     }
 
@@ -99,6 +102,7 @@ impl Behavior {
                 "Spawns a prefab, or a copy of a named actor, on a timer. Tag the actor to copy \"Template\" to keep it inactive while playing."
             }
             Behavior::Lifetime { .. } => "Destroys the actor after a while.",
+            Behavior::HoldInView { .. } => "Stays in front of the camera while playing, like a gun in first person. Offset is right, up and forward (negative is forward).",
         }
     }
 }
@@ -238,7 +242,7 @@ pub(crate) fn tick(b: &Behavior, id: ActorId, world: &mut World, input: &Input, 
                 actor.rt.pending_destroy = true;
             }
         }
-        Behavior::Pickup { .. } | Behavior::Hazard | Behavior::Goal { .. } | Behavior::JumpPad { .. } => {}
+        Behavior::Pickup { .. } | Behavior::Hazard | Behavior::Goal { .. } | Behavior::JumpPad { .. } | Behavior::HoldInView { .. } => {}
     }
 }
 

@@ -633,6 +633,8 @@ fn make_engine() -> Engine {
     e.register_fn("is_looked_at", || with(|c| c.is_looked_at()))
         .register_fn("is_looked_at", |m: Dynamic| with(|c| c.is_looked_at_within(num(&m))))
         .register_fn("looking_at", || with(|c| some_id(c.looking_at().map(|l| l.0))))
+        .register_fn("aim_origin", || with(|c| c.world.aim.0))
+        .register_fn("aim_direction", || with(|c| c.world.aim.1))
         .register_fn("prompt", |t: &str| with(|c| c.prompt(t)));
 
     e.register_fn("add_score", |n: INT| with(|c| c.add_score(n as i32)))
@@ -766,6 +768,7 @@ fn make_engine() -> Engine {
             m.color = Color::WHITE;
             m.opacity = 0.99;
             m.roughness = 0.9;
+            m.texture_size = size.max(0.01);
         }
         if secs > 0.0 {
             a.behaviors.push(crate::behavior::Behavior::Lifetime { seconds: secs });

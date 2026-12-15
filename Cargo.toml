@@ -1,6 +1,6 @@
 [package]
 name = "rustez"
-version = "0.0.8-beta"
+version = "0.0.9-beta"
 edition = "2024"
 description = "RustEZ - a small, easy game engine with an Unreal-style editor"
 license = "MIT"
@@ -10,6 +10,7 @@ default-run = "rustez"
 arboard = { version = "3.7.0", default-features = false }
 discord-rich-presence = "1.1.0"
 gilrs = "0.11"
+gltf = { version = "1", default-features = false, features = ["import", "utils", "names"] }
 egui_glow = { version = "0.34.3", default-features = false }
 glam = { version = "0.30", features = ["serde"] }
 glow = "0.17"

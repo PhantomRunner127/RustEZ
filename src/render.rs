@@ -434,7 +434,7 @@ impl Renderer {
                         .1
                         .iter()
                         .enumerate()
-                        .map(|(i, (tex, tint, _))| (MeshKey::Model { hash, group: i }, tex.clone(), *tint))
+                        .map(|(i, (tex, tint, _, _))| (MeshKey::Model { hash, group: i }, tex.clone(), *tint))
                         .collect()
                 }
             }
@@ -462,7 +462,7 @@ impl Renderer {
                         let own = !texture_overridden(model, mesh);
                         let groups = self.groups.get(&a.id).map(|g| &g.1);
                         let made: Vec<(td::CpuMesh, Vec<u32>)> =
-                            groups.into_iter().flatten().map(|(_, _, faces)| model_mesh(model, faces, scale, mesh.texture_offset, own)).collect();
+                            groups.into_iter().flatten().map(|(_, _, faces, _)| model_mesh(model, faces, scale, mesh.texture_offset, own)).collect();
                         if model.rig.as_ref().is_some_and(|r| !r.bones.is_empty()) {
                             let groups = made
                                 .iter()
@@ -488,12 +488,22 @@ impl Renderer {
                     .collect::<Vec<_>>();
                 self.objects.insert(a.id, keys.into_iter().zip(built).collect());
             }
+            let opac: Vec<f32> = match (model_opt.is_some() && a.terrain.is_none(), self.groups.get(&a.id)) {
+                (true, Some((_, g))) => g.iter().map(|x| x.3).collect(),
+                _ => Vec::new(),
+            };
             let texs: Vec<Option<Rc<GpuTexture>>> =
                 parts.iter().map(|(_, t, _)| t.as_deref().and_then(|t| self.texture(t))).collect();
             let m4 = td_mat(a.transform.matrix());
-            for ((_, gm), ((_, _, tint), tex)) in self.objects.get_mut(&a.id).unwrap().iter_mut().zip(parts.iter().zip(texs)) {
+            for (pi, ((_, gm), ((_, _, tint), tex))) in self.objects.get_mut(&a.id).unwrap().iter_mut().zip(parts.iter().zip(texs)).enumerate() {
                 gm.geometry.set_transformation(m4);
                 set_material(&mut gm.material, mesh, *tint, tex.as_deref());
+                if let Some(op) = opac.get(pi).copied().filter(|o| *o < 0.999) {
+                    let a = (gm.material.albedo.a as f32 * op).round() as u8;
+                    gm.material.albedo.a = a;
+                    gm.material.is_transparent = true;
+                    gm.material.render_states = td::RenderStates { write_mask: td::WriteMask::COLOR, blend: td::Blend::TRANSPARENCY, cull: td::Cull::None, ..Default::default() };
+                }
                 gm.material.glass = mesh.glass.clamp(0.0, 2.0);
                 let strength = mesh.texture_strength.clamp(0.0, 1.0);
                 gm.material.tex_mix = ((gm.material.albedo_texture.is_some() || gm.material.metallic_roughness_texture.is_some()) && strength < 0.999)
@@ -1328,7 +1338,7 @@ fn skin_points(points: &[Vec3], weights: &[Vec<(usize, f32)>], mats: &[Mat4]) ->
     (pos, rot)
 }
 
-type ModelGroups = Vec<(Option<String>, Color, Vec<usize>)>;
+type ModelGroups = Vec<(Option<String>, Color, Vec<usize>, f32)>;
 
 fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> ModelGroups {
     let mut groups: ModelGroups = Vec::new();
@@ -1337,9 +1347,10 @@ fn model_groups(model: &crate::model::Model, mesh: &MeshComponent) -> ModelGroup
         let own = if overridden { None } else { f.texture.clone() };
         let tex = own.or_else(|| mesh.texture.clone()).filter(|t| !t.trim().is_empty());
         let tint = f.color.unwrap_or(mesh.color);
-        match groups.iter_mut().find(|g| g.0 == tex && g.1 == tint) {
+        let op = f.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+        match groups.iter_mut().find(|g| g.0 == tex && g.1 == tint && (g.3 - op).abs() < 1e-3) {
             Some(g) => g.2.push(i),
-            None => groups.push((tex, tint, vec![i])),
+            None => groups.push((tex, tint, vec![i], op)),
         }
     }
     groups
@@ -1394,6 +1405,7 @@ fn model_hash(model: &crate::model::Model, mesh: &MeshComponent, uv_scale: Vec3)
         f.v.hash(&mut h);
         f.texture.hash(&mut h);
         f.color.map(|c| c.to_u8()).hash(&mut h);
+        f.opacity.map(|o| (o * 1000.0) as i32).hash(&mut h);
         f.uv_offset.map(|o| (o * 1000.0).round().as_ivec2().to_array()).hash(&mut h);
         if let Some(u) = &f.uv {
             for p in u {

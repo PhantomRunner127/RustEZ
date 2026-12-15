@@ -463,6 +463,7 @@ fn tick(dt) {
             Api("JumpPad { strength }", "Launches anything that touches it."),
             Api("Spawner { prefab, interval, max }", "Spawns a prefab (or a copy of a \"Template\" actor) every few seconds."),
             Api("Lifetime { seconds }", "Destroys the actor after a while."),
+            Api("HoldInView { offset }", "Keeps the actor in front of the camera, like a first-person gun. Give it Collision None."),
         ],
     },
     Topic {
